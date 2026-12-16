@@ -102,3 +102,30 @@ label { display: block; font-size: .8rem; color: var(--muted); margin: .7em 0 .2
 .dot.off { background: var(--bad); }
 .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--bad); color: #fff; padding: .6em 1.2em; border-radius: 10px; z-index: 99; font-weight: 700; }
 .conn { position: fixed; top: 0; left: 0; right: 0; background: var(--bad); color: #fff; text-align: center; padding: .3em; font-weight: 700; z-index: 99; }
+
+/* ---------- minigames ---------- */
+.eq { display: flex; gap: 8px; align-items: flex-end; height: 70px; }
+.eq i { width: 14px; background: var(--gold); border-radius: 4px; animation: eq .7s ease-in-out infinite alternate; }
+.eq i:nth-child(2) { animation-delay: .2s; } .eq i:nth-child(3) { animation-delay: .45s; } .eq i:nth-child(4) { animation-delay: .1s; } .eq i:nth-child(5) { animation-delay: .3s; }
+@keyframes eq { from { height: 12px; } to { height: 70px; } }
+#songbox { position: fixed; left: 8px; bottom: 8px; width: 220px; height: 200px; border-radius: 12px; overflow: hidden; z-index: 5; border: 2px solid var(--line); }
+#songbox iframe { display: block; border: 0; }
+#songbox .cover { position: absolute; inset: 0; background: var(--panel2); display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 3rem; text-align: center; }
+#songbox .cover span { font-size: .95rem; font-weight: 700; padding: 0 10px; }
+#songbox.blocked .cover { pointer-events: none; }
+#songbox.blocked .cover span::after { content: "Tap here to hear the song"; color: var(--gold); }
+body.has-song { padding-bottom: 216px; }
+.fm { justify-content: flex-start; }
+.fmgrid { display: grid; gap: 8px; width: 100%; overflow-x: auto; }
+.fmhead { font-weight: 800; font-size: 1.2rem; }
+.fmhead b { display: block; font-family: var(--display); color: var(--gold); font-size: 1.8rem; }
+.fmq { grid-column: 1 / -1; margin-top: .6em; font-weight: 700; text-transform: uppercase; }
+.fmslot { display: flex; flex-direction: column; gap: 4px; }
+.fmslot select { font-size: .85rem; padding: .3em; }
+.fmcell { display: flex; justify-content: space-between; align-items: center; gap: .6em; width: 100%; background: #0007; color: var(--text); border-radius: 8px; padding: .5em .8em; text-transform: uppercase; font-weight: 700; min-height: 2.8em; }
+.fmcell b { font-family: var(--display); color: var(--gold); font-size: 1.4rem; }
+button.fmcell:disabled { opacity: 1; cursor: default; }
+button.fmcell.s0 span { opacity: .45; font-style: italic; }
+button.fmcell:not(.s2) b { font: 700 .75rem "Segoe UI"; }
+.award { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; align-items: center; }
+.award input { width: 6.5em; padding: .25em .5em; }

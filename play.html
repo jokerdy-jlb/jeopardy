@@ -34,8 +34,11 @@
 <script src="ui.js"></script>
 <script src="peerjs.min.js"></script>
 <script src="relay.js"></script>
+<script src="minigames.js"></script>
 <script src="engine.js"></script>
 <script src="p2p.js"></script>
+<script src="minigames-ui.js"></script>
+<script src="song.js"></script>
 <script>
 (() => {
   const { esc, money, $ } = UI;
@@ -64,6 +67,7 @@
     $('#nm').textContent = me.name; $('#cd').textContent = '· ' + s.code;
     $('#sc').textContent = money(me.score); $('#sc').classList.toggle('neg', me.score < 0);
     UI.setHTML(app, body(s, me));
+    UI.song.update(s);
   }
 
   function wagerForm(label, max, min, id, btn) {
@@ -113,6 +117,9 @@
           <div class="card"><label for="fa">Your answer</label><textarea id="fa" maxlength="200" placeholder="What is…?">${esc(f.myAnswer)}</textarea>
           <button class="primary" style="width:100%;margin-top:.8em" data-act="fanswer">${f.myAnswer ? 'Update answer' : 'Submit answer'}</button>
           ${f.myAnswer ? '<p class="center" style="color:var(--good)">✔ Submitted</p>' : ''}</div>`;
+      case 'song':
+      case 'money':
+        return UI.mini[s.phase].player(s, me);
       default:
         return `<div class="stage">${UI.stage(s)}</div>` + (s.phase === 'over' ? '' : '');
     }
@@ -123,7 +130,7 @@
   app.addEventListener('pointerdown', e => {
     if (e.target.closest('[data-buzz]')) { e.preventDefault(); conn.send({ t: 'buzz' }); if (navigator.vibrate) navigator.vibrate(40); }
   });
-  addEventListener('keydown', e => { if (e.code === 'Space' && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) { e.preventDefault(); if (last && last.cur && last.cur.state === 'open') conn.send({ t: 'buzz' }); } });
+  addEventListener('keydown', e => { if (e.code === 'Space' && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) { e.preventDefault(); if (last && ((last.cur && last.cur.state === 'open') || (last.song && last.song.state === 'listening' && last.song.mode === 'buzz'))) conn.send({ t: 'buzz' }); } });
   app.addEventListener('click', e => {
     const fill = e.target.closest('[data-fill]');
     if (fill) { const [id, v] = fill.dataset.fill.split(':'); document.getElementById(id).value = v; return; }
@@ -134,7 +141,17 @@
       if (isNaN(n)) return;
       conn.send({ t: 'wager', amount: n });
     } else if (b.dataset.act === 'fanswer') conn.send({ t: 'answer', text: val('fa') });
+    else submit(b.dataset.act);
   });
+  // Guess the Song and Fast Money
+  function submit(act) {
+    if (act === 'sguess' && last.song) conn.send({ t: 'song:guess', text: val('sg-' + last.song.index) });
+    if ((act === 'manswer' || act === 'mpass') && last.money && last.money.question) {
+      const qi = last.money.question.index;
+      conn.send(act === 'mpass' ? { t: 'money:pass', qi } : { t: 'money:answer', qi, text: val('ma-' + qi) });
+    }
+  }
+  app.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset.enter) { e.preventDefault(); submit(e.target.dataset.enter); } });
 })();
 </script>
 </body>

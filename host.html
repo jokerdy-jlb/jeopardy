@@ -39,6 +39,10 @@
   #tabs button.on { background: var(--gold); color: #1a1500; }
   #tabs small { font-weight: 400; opacity: .7; margin-right: .5em; }
   #addMini { width: auto; }
+  #miniEd .item { border: 1px solid var(--line); border-radius: 10px; padding: .8em; margin: .8em 0; position: relative; }
+  #miniEd .item > button { margin-top: .6em; }
+  #miniEd .ans-row { flex-wrap: nowrap; margin-top: 6px; }
+  #miniEd .ans-row input[type=number] { width: 6em; }
   label.opt { display: flex; align-items: center; gap: .6em; margin: .7em 0 0; font-size: .95rem; text-transform: none; letter-spacing: 0; color: var(--text); cursor: pointer; }
   label.opt input { width: auto; flex: none; }
   label.opt input[type=color] { width: 3em; height: 2.2em; padding: 2px; cursor: pointer; }
@@ -73,9 +77,7 @@
     <div id="tabs"></div>
     <div class="row" style="margin-bottom:10px">
       <button class="ghost small" id="bAddBoard">＋ Board after this</button>
-      <select id="addMini" aria-label="Add a minigame after this">
-        <option value="">＋ Minigame after this…</option><option value="final">Final Jeopardy</option>
-      </select>
+      <select id="addMini" aria-label="Add a minigame after this"></select>
       <span class="grow"></span>
       <button class="ghost small" id="bEarlier">◀ Move earlier</button>
       <button class="ghost small" id="bLater">Move later ▶</button>
@@ -96,13 +98,9 @@
       <p class="muted center">Click a category name to rename it. Click a square to edit its clue, answer, picture, or mark it a Daily Double.</p>
     </div>
 
-    <div id="finalEd" class="card hidden" style="margin-bottom:16px">
-      <h3 class="logo" style="font-size:1.4rem">Final Jeopardy</h3>
-      <div class="grid2">
-        <div><label for="fCat">Category</label><input id="fCat" maxlength="40"></div>
-        <div style="grid-column: span 2"><label for="fQ">Clue</label><input id="fQ" maxlength="600"></div>
-        <div><label for="fA">Answer</label><input id="fA" maxlength="300"></div>
-      </div>
+    <div id="miniCard" class="card hidden" style="margin-bottom:16px">
+      <h3 class="logo" style="font-size:1.4rem" id="miniName"></h3>
+      <div id="miniEd"></div>
     </div>
 
     <div class="row" style="justify-content:flex-end">
@@ -150,6 +148,8 @@
       <p class="muted" style="font-size:.85rem;margin:.4em 0 0">0 = no time limit; you decide when time is up.</p>
       <label class="opt"><input type="checkbox" id="sAuto"> Open buzzers as soon as a clue opens</label>
       <label class="opt"><input type="checkbox" id="sHide"> Hide the clue when a player buzzes</label>
+      <label class="opt"><input type="checkbox" id="sSongs"> Play songs on players’ devices too</label>
+      <p class="muted" style="font-size:.85rem;margin:.3em 0 0">Leave off if you screen share with sound.</p>
       <div class="row" style="margin-top:.8em">
         <label class="opt grow" style="margin:0"><input type="color" id="sTheme" value="#1c2fc4"> Theme color</label>
         <button class="small ghost" data-h="themeReset">Reset</button>
@@ -162,8 +162,12 @@
 <script src="ui.js"></script>
 <script src="peerjs.min.js"></script>
 <script src="relay.js"></script>
+<script src="minigames.js"></script>
 <script src="engine.js"></script>
 <script src="p2p.js"></script>
+<script src="minigames-ui.js"></script>
+<script src="song.js"></script>
+<script src="minigames-editor.js"></script>
 <script>
 (() => {
   const { esc, money, $ } = UI;
@@ -174,7 +178,7 @@
   // A game is a list of stages played in order: boards and minigames
   const STEPS = [100, 200, 400, 500, 1000];
   const BOARD_NAMES = ['Jeopardy!', 'Double Jeopardy!', 'Triple Jeopardy!'];
-  const MINIGAMES = { final: { name: 'Final Jeopardy', blank: () => ({ type: 'final', cat: '', q: '', a: '' }) } };
+  const MINIGAMES = window.MiniEditors;
   let si = 0, customStep = false;          // stage being edited; "Custom" chosen in the step list
   const R = () => B.stages[si];
   const boardName = n => BOARD_NAMES[n] || 'Round ' + (n + 1);
@@ -216,7 +220,7 @@
     return {
       title: String(b.title || 'My Jeopardy Game'),
       stages: list.map(s => {
-        if (s.type === 'final') return { type: 'final', cat: String(s.cat || ''), q: String(s.q || ''), a: String(s.a || '') };
+        if (MINIGAMES[s.type]) return MINIGAMES[s.type].fix(s);
         const n = boards++;
         const cats = (s.cats || []).slice(0, 6).map((c, i) => ({
           name: String(c.name || 'Category ' + (i + 1)),
@@ -249,12 +253,12 @@
   function loadStage() { // after switching to another board or minigame
     const s = R(), isBoard = s.type === 'board';
     $('#boardEd').classList.toggle('hidden', !isBoard);
-    $('#finalEd').classList.toggle('hidden', s.type !== 'final');
+    $('#miniCard').classList.toggle('hidden', isBoard);
     $('#bEarlier').disabled = si === 0;
     $('#bLater').disabled = si === B.stages.length - 1;
     $('#bDelStage').disabled = B.stages.length < 2;
     renderTabs();
-    if (s.type === 'final') { $('#fCat').value = s.cat; $('#fQ').value = s.q; $('#fA').value = s.a; draft(); return; }
+    if (!isBoard) { $('#miniName').textContent = stageName(s); renderMini(); return; }
     customStep = !STEPS.includes(s.step);
     $('#eName').value = s.name;
     $('#eCats').value = s.cats.length; $('#eRows').value = s.cats[0].clues.length;
@@ -265,6 +269,10 @@
   }
   function renderTabs() {
     $('#tabs').innerHTML = B.stages.map((s, i) => `<button class="${i === si ? 'on' : ''}" data-tab="${i}"><small>${i + 1}</small>${esc(stageName(s) || 'Board')}${s.type !== 'board' && s.cat ? ': ' + esc(s.cat) : ''}</button>`).join('');
+  }
+  function renderMini() {
+    $('#miniEd').innerHTML = MINIGAMES[R().type].render(R());
+    draft();
   }
   function renderGrid() {
     const g = $('#grid'), cats = R().cats, nr = cats[0].clues.length;
@@ -328,7 +336,16 @@
   $('#eCustom').oninput = () => { const n = Math.round(+$('#eCustom').value); if (n >= 1) setStep(Math.min(20000, n)); };
   $('#eTitle').oninput = () => { B.title = $('#eTitle').value; draft(); };
   $('#eName').oninput = () => { R().name = $('#eName').value; renderTabs(); draft(); };
-  ['Cat', 'Q', 'A'].forEach(k => ($('#f' + k).oninput = () => { R()[k.toLowerCase()] = $('#f' + k).value; renderTabs(); draft(); }));
+  $('#miniEd').addEventListener('input', e => {
+    if (!e.target.dataset.f) return;
+    MINIGAMES[R().type].input(R(), e.target);
+    if (e.target.dataset.redraw !== undefined) renderMini(); else { renderTabs(); draft(); }
+  });
+  $('#miniEd').addEventListener('click', e => {
+    const b = e.target.closest('[data-act]'); if (!b) return;
+    MINIGAMES[R().type].click(R(), b);
+    renderMini();
+  });
   $('#grid').addEventListener('input', e => { if (e.target.dataset.ci != null) { R().cats[+e.target.dataset.ci].name = e.target.value; draft(); } });
 
   let editing = null;
@@ -377,7 +394,13 @@
   $('#bHost').onclick = () => {
     const empty = B.stages.reduce((n, s) => n + (s.cats || []).reduce((m, c) => m + c.clues.filter(q => !q.q.trim() || !q.a.trim()).length, 0), 0);
     const warnings = empty ? [empty + ' clue(s) are missing a clue or answer.'] : [];
-    B.stages.forEach((s, i) => { if (s.type === 'final' && !s.q.trim()) warnings.push('Final Jeopardy (step ' + (i + 1) + ') has no clue, so it will be skipped.'); });
+    const blocked = [];
+    B.stages.forEach((s, i) => {
+      if (s.type === 'board') return;
+      const found = MINIGAMES[s.type].problems(s, stageName(s) + ' (step ' + (i + 1) + ')');
+      warnings.push(...found.warn); blocked.push(...found.block);
+    });
+    if (blocked.length) return alert('Fix these before hosting:\n\n' + blocked.join('\n'));
     if (warnings.length && !confirm(warnings.join('\n') + '\nStart anyway?')) return;
     $('#eErr').textContent = '';
     session = null; connect();
@@ -392,7 +415,7 @@
     });
   }
   function show(w) { $('#editor').classList.toggle('hidden', w !== 'editor'); $('#game').classList.toggle('hidden', w !== 'game'); }
-  function showEditor() { if (conn) { conn.close(); conn = null; } S = null; prev = null; show('editor'); checkResume(); }
+  function showEditor() { UI.song.update(null); if (conn) { conn.close(); conn = null; } S = null; prev = null; show('editor'); checkResume(); }
   function checkResume() {
     let h = null; try { h = JSON.parse(localStorage.getItem(HOST_KEY)); } catch (e) { /* none */ }
     $('#resume').classList.toggle('hidden', !h); if (h) $('#rcode').textContent = h.code;
@@ -433,11 +456,11 @@
         }).join('') + `</div>` + B_('primary', 'end', nextLabel(s, 'Continue to '));
       case 'over': return B_('primary', 'restart', 'Play again (reset scores)') + B_('ghost', 'editor', 'Back to editor');
     }
-    return '';
+    return UI.mini[s.phase] ? UI.mini[s.phase].controls(s, { nextLabel }) : '';
   }
 
   function players(s) {
-    const cur = s.cur;
+    const cur = s.cur || s.song;
     if (!s.players.length) return '<div class="muted">Nobody yet. Share the code!</div>';
     return s.players.map(p => {
       const c = ['prow']; if (cur && cur.state === 'buzzed' && cur.buzzer === p.id) c.push('buzzed'); if (cur && cur.tried.includes(p.id)) c.push('tried');
@@ -473,16 +496,27 @@
     if (document.activeElement !== $('#sAns')) $('#sAns').value = s.settings.answerSecs;
     $('#sAuto').checked = !!s.settings.autoOpen;
     $('#sHide').checked = !!s.settings.hideClue;
+    $('#sSongs').checked = !!s.settings.songOnPlayers;
+    UI.song.update(s);
     if (document.activeElement !== $('#sTheme')) $('#sTheme').value = s.settings.theme || UI.DEFAULT_THEME;
   }
   const prefs = () => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch (e) { return {}; } };
   function sendSettings(e) {
-    const o = { buzzSecs: $('#sBuzz').value, answerSecs: $('#sAns').value, autoOpen: $('#sAuto').checked, hideClue: $('#sHide').checked, theme: $('#sTheme').value };
+    const o = { buzzSecs: $('#sBuzz').value, answerSecs: $('#sAns').value, autoOpen: $('#sAuto').checked, hideClue: $('#sHide').checked, songOnPlayers: $('#sSongs').checked, theme: $('#sTheme').value };
     localStorage.setItem(PREFS_KEY, JSON.stringify(o)); // remembered for the next game
     send({ t: 'settings', ...o });
     e.target.blur(); // so Space goes back to being a shortcut
   }
-  $('#sBuzz').onchange = $('#sAns').onchange = $('#sAuto').onchange = $('#sHide').onchange = $('#sTheme').onchange = sendSettings;
+  $('#sBuzz').onchange = $('#sAns').onchange = $('#sAuto').onchange = $('#sHide').onchange = $('#sSongs').onchange = $('#sTheme').onchange = sendSettings;
+  UI.song.onError = () => S && renderGame(S);
+  const submitMoney = () => { const i = $('#controls [data-enter="money:submit"]'); if (i && i.value.trim()) { send({ t: 'money:answer', text: i.value }); i.value = ''; } };
+  $('#game').addEventListener('change', e => {
+    const d = e.target.dataset;
+    if (d.change === 'song:award' && e.target.value !== '') { send({ t: 'song:award', pid: d.pid, points: e.target.value }); e.target.blur(); }
+    if (d.change === 'song:secs') { send({ t: 'song:secs', secs: e.target.value }); e.target.blur(); }
+    if (d.match !== undefined) { send({ t: 'money:match', pid: d.pid, qi: +d.qi, match: +e.target.value }); e.target.blur(); }
+  });
+  $('#game').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset.enter === 'money:submit') submitMoney(); });
   $('#sTheme').oninput = () => UI.theme($('#sTheme').value); // live preview while picking
   $('#bMute').onclick = () => { UI.muted = !UI.muted; $('#bMute').textContent = UI.muted ? '🔇' : '🔊'; };
 
@@ -501,7 +535,9 @@
     else if (h === 'wager') { const n = parseInt(($('#hw') || {}).value, 10); if (!isNaN(n)) send({ t: 'wager', amount: n }); }
     else if (h === 'advance') { if (!unused(S) || confirm(unused(S) + ' clue(s) on this board are still unused. Move on anyway?')) send({ t: 'advance' }); }
     else if (h === 'end') { if (S.players.every(p => S.final.revealed[p.id] && S.final.revealed[p.id].correct !== null) || confirm('Not everyone has been judged. Move on anyway?')) send({ t: 'end' }); }
-    else send({ t: h, pid, correct: b.dataset.correct === '1' });
+    else if (h === 'money:submit') submitMoney();
+    else if (h === 'money:done' && S.money.state === 'reveal' && S.money.board && S.money.board.some(r => r.cells.some(c => c.points === null)) && !confirm('Some answers haven’t been revealed. Move on anyway?')) return;
+    else send({ t: h, pid, qi: +b.dataset.qi, points: b.dataset.points, correct: b.dataset.correct === '1' });
   });
   addEventListener('keydown', e => {
     if (!S || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) || e.ctrlKey || e.metaKey) return;
@@ -509,6 +545,10 @@
     if (e.code === 'Space') {
       e.preventDefault();
       if (S.phase === 'clue' && cur) { if (cur.state === 'reading' && !cur.dd) send({ t: 'open' }); else if (cur.state === 'answer') send({ t: 'next' }); }
+      if (S.phase === 'song') { if (S.song.state === 'ready') send({ t: 'song:play' }); else if (S.song.state === 'answer') send({ t: 'song:next' }); }
+    } else if (S.phase === 'song' && S.song.state === 'buzzed') {
+      if (e.key === 'y' || e.key === 'Y') send({ t: 'song:judge', correct: true });
+      if (e.key === 'n' || e.key === 'N') send({ t: 'song:judge', correct: false });
     } else if (S.phase === 'clue' && cur && cur.state === 'buzzed') {
       if (e.key === 'y' || e.key === 'Y') send({ t: 'judge', correct: true });
       if (e.key === 'n' || e.key === 'N') send({ t: 'judge', correct: false });
@@ -519,6 +559,7 @@
   UI.loadInfo().then(() => S && renderGame(S));
   UI.theme(prefs().theme);
   fillSelects();
+  $('#addMini').innerHTML = '<option value="">＋ Minigame after this…</option>' + Object.keys(MINIGAMES).map(k => `<option value="${k}">${MINIGAMES[k].name}</option>`).join('');
   try { B = fix(JSON.parse(localStorage.getItem(DRAFT_KEY))); } catch (e) { B = SAMPLE(); }
   loadEditor(); checkResume();
 })();

@@ -36,7 +36,7 @@
     if (el.__html === html) return;
     el.__html = html;
     const act = document.activeElement, saved = {};
-    el.querySelectorAll('input[id],textarea[id],select[id]').forEach(i => {
+    el.querySelectorAll('input[id],textarea[id]').forEach(i => {
       saved[i.id] = { v: i.value, changed: i.value !== i.defaultValue, f: act === i, s: i.selectionStart, e: i.selectionEnd };
     });
     el.innerHTML = html;
@@ -46,6 +46,8 @@
       if (sv.changed || sv.f) i.value = sv.v;
       if (sv.f) { i.focus(); try { i.setSelectionRange(sv.s, sv.e); } catch (e) { /* not text */ } }
     }
+    const auto = el.querySelector('[data-autofocus]'); // a fresh answer box gets the cursor
+    if (auto && !(auto.id in saved)) auto.focus();
   };
 
   /* Countdown bars: <i data-deadline=ms data-total=ms> */
@@ -93,6 +95,8 @@
     o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + dur + 0.02);
   };
   UI.sfx = (prev, s) => {
+    const mini = UI.mini && UI.mini[s.phase];
+    if (mini) mini.sfx(prev, s);
     const b = s.cur, a = prev && prev.cur;
     const sig = c => (c ? [c.c, c.r, c.state, c.buzzer, c.tried.length].join(':') : '');
     if (sig(a) !== sig(b) && b) {
@@ -122,11 +126,11 @@
   };
 
   UI.scores = s => {
-    const cur = s.cur;
+    const cur = s.cur || s.song;
     if (!s.players.length) return '<div class="muted center">No players yet</div>';
     return '<div class="scores">' + s.players.map(p => {
       const c = ['pcard'];
-      if (s.control === p.id && s.phase !== 'lobby' && !s.phase.startsWith('final')) c.push('ctl');
+      if (s.control === p.id && (s.phase === 'board' || s.phase === 'clue')) c.push('ctl');
       if (cur && cur.state === 'buzzed' && cur.buzzer === p.id) c.push('buzzed');
       if (cur && cur.tried.includes(p.id)) c.push('tried');
       if (!p.connected) c.push('off');
@@ -212,6 +216,6 @@
           `<div class="res ${p.score === top ? 'ok' : ''}"><span><span class="rank">${i + 1}</span> <b>${esc(p.name)}</b> ${p.score === top && top > 0 ? '🏆' : ''}</span><b>${money(p.score)}</b></div>`).join('') + '</div></div>';
       }
     }
-    return '';
+    return UI.mini && UI.mini[s.phase] ? UI.mini[s.phase].stage(s) : '';
   };
 })();

@@ -1,9 +1,9 @@
 // Game rules and room state. Shared by the exe server (server.js) and the peer-to-peer web version.
 // A connection is { local: bool, send(obj), close() }; only local connections may host.
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.createJeopardyEngine = factory();
-})(this, function () {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./minigames'));
+  else root.createJeopardyEngine = factory(root.createJeopardyMinigames);
+})(this, function (createMinigames) {
 'use strict';
 return function createEngine(opts = {}) {
 
@@ -49,9 +49,7 @@ function toStages(b) {
 function cleanBoard(b) {
   let boards = 0;
   const stages = toStages(b).map(s => {
-    if (s && s.type === 'final') {
-      return str(s.q, 600).trim() ? { type: 'final', cat: str(s.cat, 40), q: str(s.q, 600), a: str(s.a, 300) } : null; // no clue: skip it
-    }
+    if (s && MINIGAMES[s.type]) return MINIGAMES[s.type].clean(s);
     const n = boards++;
     return { type: 'board', name: str(s && s.name, 40) || BOARD_NAMES[n] || 'Round ' + (n + 1), cats: cleanCats(s && s.cats, 'Board ' + (n + 1)) };
   }).filter(Boolean);
@@ -59,7 +57,7 @@ function cleanBoard(b) {
   return { title: str(b.title, 60) || 'Jeopardy!', stages };
 }
 
-const DEFAULT_SETTINGS = { buzzSecs: 10, answerSecs: 8, autoOpen: false, hideClue: false, theme: '#1c2fc4' };
+const DEFAULT_SETTINGS = { buzzSecs: 10, answerSecs: 8, autoOpen: false, hideClue: false, theme: '#1c2fc4', songOnPlayers: false };
 // Times are in seconds; 0 means no limit. Anything missing or blank keeps its current value.
 function cleanSettings(s, prev) {
   s = s || {};
@@ -72,6 +70,7 @@ function cleanSettings(s, prev) {
   return {
     buzzSecs: secs(s.buzzSecs, prev.buzzSecs), answerSecs: secs(s.answerSecs, prev.answerSecs),
     autoOpen: flag(s.autoOpen, !!prev.autoOpen), hideClue: flag(s.hideClue, !!prev.hideClue),
+    songOnPlayers: flag(s.songOnPlayers, !!prev.songOnPlayers),
     theme: /^#[0-9a-f]{6}$/i.test(s.theme) ? s.theme.toLowerCase() : prev.theme || DEFAULT_SETTINGS.theme,
   };
 }
@@ -102,6 +101,8 @@ function view(room, role, pid) {
     cur: null, final: null,
   };
   if (opts.extendView) opts.extendView(v, host);
+  const mini = MINIGAMES[stageOf(room).type];
+  if (room.mini && mini && mini.view) mini.view(room, v, role, pid);
   if (host) v.ddKeys = board.cats.flatMap((c, ci) => c.clues.map((q, ri) => (q.dd ? ci + ',' + ri : null))).filter(Boolean);
   const cur = room.cur;
   if (cur) {
@@ -177,8 +178,10 @@ function doBuzz(room, pid) {
 // Every kind of minigame. A new one goes here: start() sets room.phase,
 // and it calls nextStage() when it is over.
 const MINIGAMES = {
+  ...createMinigames({ clamp, str, push, nextStage }),
   final: {
     name: 'Final Jeopardy',
+    clean: s => (str(s.q, 600).trim() ? { type: 'final', cat: str(s.cat, 40), q: str(s.q, 600), a: str(s.a, 300) } : null),
     start(room) {
       room.phase = 'final_wager';
       room.final = { wagers: {}, answers: {}, revealed: {} };
@@ -187,12 +190,13 @@ const MINIGAMES = {
   },
 };
 function enterStage(room) {
-  room.cur = null; room.final = null; room.used.clear();
+  clearTimeout(room.timer);
+  room.cur = null; room.final = null; room.mini = null; room.used.clear();
   const stage = stageOf(room);
   if (stage.type === 'board') room.phase = 'board'; else MINIGAMES[stage.type].start(room);
 }
 function nextStage(room) {
-  if (room.stage + 1 >= room.board.stages.length) { room.cur = null; room.final = null; room.phase = 'over'; return; }
+  if (room.stage + 1 >= room.board.stages.length) { room.cur = null; room.final = null; room.mini = null; room.phase = 'over'; return; }
   room.stage++;
   enterStage(room);
   // As on the show, whoever is furthest behind picks first on a new board
@@ -203,6 +207,7 @@ function nextStage(room) {
 function hostMsg(room, m) {
   const cur = room.cur;
   if (opts.onHostMessage && opts.onHostMessage(m)) return;
+  if (room.mini && m.t.startsWith(room.phase + ':')) { MINIGAMES[room.phase].host(room, m); return push(room); }
   switch (m.t) {
     case 'start':
       if (room.phase !== 'lobby') return;
@@ -252,7 +257,8 @@ function hostMsg(room, m) {
     case 'setControl': if (room.players.has(m.pid)) room.control = m.pid; break;
     case 'kick': {
       const p = room.players.get(m.pid);
-      if (p) { if (p.conn) { p.conn.send({ t: 'kicked' }); p.conn.close(); } room.players.delete(m.pid); if (room.control === m.pid) room.control = null; }
+      if (p) { if (p.conn) { p.conn.send({ t: 'kicked' }); p.conn.close(); } room.players.delete(m.pid); if (room.control === m.pid) room.control = null;
+        if (room.mini && MINIGAMES[room.phase].kicked) MINIGAMES[room.phase].kicked(room, m.pid); }
       break;
     }
     case 'settings':
@@ -284,7 +290,7 @@ function hostMsg(room, m) {
     case 'end': if (room.phase.startsWith('final')) nextStage(room); break;
     case 'restart': {
       clearTimeout(room.timer);
-      room.used.clear(); room.cur = null; room.final = null; room.phase = 'lobby'; room.stage = 0;
+      room.used.clear(); room.cur = null; room.final = null; room.mini = null; room.phase = 'lobby'; room.stage = 0;
       for (const p of room.players.values()) p.score = 0;
       break;
     }
@@ -295,6 +301,7 @@ function hostMsg(room, m) {
 
 function playerMsg(room, conn, m) {
   const pid = conn.pid, cur = room.cur;
+  if (room.mini) { MINIGAMES[room.phase].player(room, pid, m); return push(room); }
   switch (m.t) {
     case 'buzz': doBuzz(room, pid); break;
     case 'wager': {
@@ -331,7 +338,7 @@ function onMessage(conn, m) {
       try { board = cleanBoard(m.board); } catch (e) { return conn.send({ t: 'err', m: e.message }); }
       const room = {
         code: newCode(), hostToken: rid(), board, settings: cleanSettings(m.settings, DEFAULT_SETTINGS),
-        players: new Map(), used: new Set(), stage: 0, phase: 'lobby', control: null, cur: null, final: null,
+        players: new Map(), used: new Set(), stage: 0, phase: 'lobby', control: null, cur: null, final: null, mini: null,
         conns: new Set(), timer: null, lastActive: Date.now(),
       };
       rooms.set(room.code, room);
@@ -415,6 +422,7 @@ function restore(data) {
   }
   room.stage = room.stage || 0;
   rooms.set(room.code, room);
+  if (room.mini && MINIGAMES[room.phase].restore) MINIGAMES[room.phase].restore(room);
   const cur = room.cur;
   if (cur && cur.state === 'open' && cur.deadline) {
     room.timer = setTimeout(() => { if (room.cur && room.cur.state === 'open') { reveal(room, 'none'); push(room); } }, Math.max(0, cur.deadline - Date.now()) + 50);
