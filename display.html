@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jeopardy — Display</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  body { display: flex; flex-direction: column; min-height: 100vh; padding: 14px; gap: 14px; }
+  #title { text-align: center; font-size: clamp(1.5rem, 4vw, 3rem); margin: 0; }
+  #main { flex: 1; display: flex; align-items: center; }
+  #sound { position: fixed; right: 10px; top: 10px; }
+  .conn { position: static; }
+</style>
+</head>
+<body>
+<div id="conn" class="conn hidden">Reconnecting…</div>
+<button id="sound" class="ghost small">🔊 Click to enable sound</button>
+<h1 id="title" class="logo">JEOPARDY!</h1>
+<div id="main"><div class="stage" id="stage"></div></div>
+<div id="scores"></div>
+<script src="ui.js"></script>
+<script src="peerjs.min.js"></script>
+<script src="relay.js"></script>
+<script src="engine.js"></script>
+<script src="p2p.js"></script>
+<script>
+  const $ = UI.$, code = (new URLSearchParams(location.search).get('code') || '').toUpperCase();
+  let prev = null;
+  $('#sound').onclick = () => { UI.unlock(); UI.muted = !UI.muted; $('#sound').textContent = UI.muted ? '🔇 Sound off' : '🔊 Sound on'; };
+  UI.loadInfo().then(() => prev && render(prev));
+  UI.connect({ t: 'display', code }, {
+    status: ok => $('#conn').classList.toggle('hidden', ok),
+    err: m => { $('#stage').innerHTML = `<p class="err center" style="font-size:2rem">${UI.esc(m.m)}</p>`; },
+    state: s => { UI.sfx(prev, s); prev = s; render(s); },
+  });
+  function render(s) {
+    $('#title').textContent = s.title;
+    UI.setHTML($('#stage'), UI.stage(s));
+    UI.setHTML($('#scores'), s.phase === 'lobby' ? '' : UI.scores(s));
+  }
+</script>
+</body>
+</html>

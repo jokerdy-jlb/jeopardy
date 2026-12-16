@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jeopardy — Host</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  .top { display: flex; align-items: center; gap: 1em; padding: .6em 1.2em; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .top .logo { font-size: 1.8rem; margin-right: auto; }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 18px; }
+  .ed-grid .hd { padding: 0; min-height: 0; }
+  .ed-grid .hd input { background: transparent; border: 0; text-align: center; font-family: var(--display); text-transform: uppercase; font-size: clamp(.8rem, 1.6vw, 1.3rem); padding: .9em .3em; color: var(--text); }
+  .ed-grid .hd input:focus { outline: 2px solid var(--gold); outline-offset: -2px; }
+  .ed-grid .cell { flex-direction: column; cursor: pointer; font-size: 1.6rem; min-height: 86px; padding: 4px; }
+  .ed-grid .cell:hover { background: var(--cell-hi); }
+  .ed-grid .cell small { font: 400 .72rem "Segoe UI"; color: var(--text); text-shadow: none; opacity: .85; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ed-grid .cell.empty { outline: 2px dashed var(--bad); outline-offset: -4px; }
+  .ed-grid .cell .ddtag { position: absolute; top: 3px; right: 4px; font: 700 .6rem "Segoe UI"; color: #fff; background: var(--bad); padding: 1px 5px; border-radius: 5px; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 16px; padding: 1.2em; width: min(560px, 94vw); }
+  dialog::backdrop { background: #000b; }
+  #game { display: flex; flex-direction: column; min-height: 100vh; }
+  .layout { display: grid; grid-template-columns: 1fr 310px; gap: 16px; padding: 16px; flex: 1; align-items: start; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  #controls { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center; }
+  #controls button { font-size: 1.1rem; padding: .7em 1.4em; }
+  .prow { display: flex; align-items: center; gap: .4em; padding: .4em .5em; border-radius: 8px; border: 2px solid transparent; }
+  .prow.buzzed { border-color: var(--good); background: #14603a; }
+  .prow.tried { opacity: .6; }
+  .prow b { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .prow .sc { font-family: var(--display); color: var(--gold); cursor: pointer; font-size: 1.2rem; }
+  .prow .sc.neg { color: var(--bad); }
+  .prow button.on { background: var(--gold); color: #000; }
+  .frow { display: grid; grid-template-columns: 1fr auto auto; gap: .8em; align-items: center; background: #0007; border-radius: 10px; padding: .5em .9em; width: min(720px, 100%); text-align: left; }
+  kbd { background: #0006; border-radius: 4px; padding: 0 .4em; font-size: .8em; }
+  .stage .clue { min-height: 40vh; }
+</style>
+</head>
+<body>
+<div id="conn" class="conn hidden">Reconnecting…</div>
+
+<!-- ============ EDITOR ============ -->
+<div id="editor">
+  <div class="top"><h1 class="logo" style="margin:0">JEOPARDY MAKER</h1>
+    <button class="ghost" id="bNew">New blank</button>
+    <button class="ghost" id="bSample">Load sample</button>
+    <button class="ghost" id="bImport">Import…</button>
+    <button class="ghost" id="bExport">Export</button>
+    <input type="file" id="fImport" accept=".json,application/json" class="hidden">
+  </div>
+  <div class="wrap">
+    <div id="resume" class="card hidden" style="margin-bottom:16px;border-color:var(--gold)">
+      <div class="row"><div class="grow"><b>A game is still running</b> <span class="muted">(code <span id="rcode"></span>)</span></div>
+        <button class="primary" id="bResume">Resume game</button><button class="ghost" id="bDiscard">Discard</button></div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px">
+      <div class="grid2">
+        <div style="grid-column: span 2"><label for="eTitle">Game title</label><input id="eTitle" maxlength="60"></div>
+        <div><label for="eCats">Categories</label><select id="eCats"></select></div>
+        <div><label for="eRows">Clues per category</label><select id="eRows"></select></div>
+        <div><label for="eStep">Value step</label><select id="eStep"></select></div>
+        <div><label for="eSaved">Saved games</label>
+          <div class="row" style="flex-wrap:nowrap"><select id="eSaved" class="grow"></select><button class="small ghost" id="bLoad">Load</button><button class="small ghost" id="bDel">✕</button></div></div>
+      </div>
+    </div>
+
+    <div id="grid" class="board ed-grid"></div>
+    <p class="muted center">Click a category name to rename it. Click a square to edit its clue, answer, picture, or mark it a Daily Double.</p>
+
+    <div class="card" style="margin:16px 0">
+      <h3 class="logo" style="font-size:1.4rem">Final Jeopardy</h3>
+      <div class="grid2">
+        <div><label for="fCat">Category</label><input id="fCat" maxlength="40"></div>
+        <div style="grid-column: span 2"><label for="fQ">Clue</label><input id="fQ" maxlength="600"></div>
+        <div><label for="fA">Answer</label><input id="fA" maxlength="300"></div>
+      </div>
+      <p class="muted" style="margin-bottom:0">Leave the clue blank to skip Final Jeopardy.</p>
+    </div>
+
+    <div class="row" style="justify-content:flex-end">
+      <button class="ghost" id="bSave">💾 Save to this computer</button>
+      <button class="primary" id="bHost" style="font-size:1.3rem;padding:.7em 1.8em">Host this game ▶</button>
+    </div>
+    <p class="err center" id="eErr"></p>
+  </div>
+
+  <dialog id="dlg">
+    <form method="dialog" id="dForm">
+      <h3 id="dHead" class="logo"></h3>
+      <label for="dQ">Clue</label><textarea id="dQ" maxlength="600"></textarea>
+      <label for="dA">Answer</label><input id="dA" maxlength="300">
+      <label for="dImg">Picture URL (optional, https://…)</label><input id="dImg" maxlength="500" placeholder="https://…">
+      <div class="row" style="margin-top:.8em">
+        <div class="grow"><label for="dV" style="margin-top:0">Value</label><input id="dV" type="number" min="0" step="50"></div>
+        <label style="display:flex;align-items:center;gap:.5em;margin:1.2em 0 0;font-size:1rem;text-transform:none;color:var(--text)"><input id="dDD" type="checkbox" style="width:auto"> Daily Double</label>
+      </div>
+      <div class="row" style="justify-content:flex-end;margin-top:1em"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="primary" id="dOk" value="ok">Save</button></div>
+    </form>
+  </dialog>
+</div>
+
+<!-- ============ GAME ============ -->
+<div id="game" class="hidden">
+  <div class="top">
+    <h1 class="logo" style="margin:0;font-size:1.6rem" id="gTitle"></h1>
+    <span class="muted">Code <b id="gCode" style="color:var(--gold);letter-spacing:.2em"></b></span>
+    <a class="btn" id="aDisplay" target="_blank" style="text-decoration:none;background:var(--panel2);padding:.4em .9em;border-radius:8px;color:var(--text)">📺 Open TV display</a>
+    <button class="ghost small" id="bMute">🔊</button>
+    <button class="ghost small" data-h="editor">End game</button>
+  </div>
+  <div class="layout">
+    <div><div class="stage" id="stage"></div><div id="controls"></div></div>
+    <aside class="card">
+      <div id="online"></div>
+      <hr style="border:0;border-top:1px solid var(--line);margin:1em 0">
+      <h3>Players</h3><div id="players"></div>
+      <hr style="border:0;border-top:1px solid var(--line);margin:1em 0">
+      <div class="grid2" style="grid-template-columns:1fr 1fr">
+        <div><label for="sBuzz" style="margin-top:0">Buzz window (s)</label><input id="sBuzz" type="number" min="2" max="120"></div>
+        <div><label for="sAns" style="margin-top:0">Answer time (s)</label><input id="sAns" type="number" min="2" max="120"></div>
+      </div>
+      <p class="muted" style="font-size:.85rem;margin-bottom:0">Shortcuts: <kbd>Space</kbd> open buzzers / next · <kbd>Y</kbd> correct · <kbd>N</kbd> incorrect · click a score to edit it · ★ gives control</p>
+    </aside>
+  </div>
+</div>
+
+<script src="ui.js"></script>
+<script src="peerjs.min.js"></script>
+<script src="relay.js"></script>
+<script src="engine.js"></script>
+<script src="p2p.js"></script>
+<script>
+(() => {
+  const { esc, money, $ } = UI;
+  const SAVE_KEY = 'jp_boards', DRAFT_KEY = 'jp_draft', HOST_KEY = 'jp_host';
+  let B, conn = null, session = null, S = null, prev = null;
+
+  /* ================= editor ================= */
+  const SAMPLE = () => ({
+    title: 'Sample Game', final: { cat: 'World Capitals', q: 'This city on the Danube is the capital of Hungary.', a: 'What is Budapest?' },
+    cats: [
+      { name: 'Science', clues: [
+        ['This planet is known as the Red Planet', 'What is Mars?'], ['H2O is the chemical formula for this', 'What is water?'],
+        ['This force keeps us on the ground', 'What is gravity?'] ] },
+      { name: 'Geography', clues: [
+        ['The largest ocean on Earth', 'What is the Pacific?'], ['The longest river in Africa', 'What is the Nile?'],
+        ['This country has the most people in the world (as of 2023)', 'What is India?'] ] },
+      { name: 'Movies', clues: [
+        ['This animated clownfish gets lost and is found by Marlin', 'Who is Nemo?'], ['"May the Force be with you" comes from this franchise', 'What is Star Wars?'],
+        ['Leonardo DiCaprio finally won his Oscar for this 2015 film', 'What is The Revenant?'] ] },
+      { name: 'Food', clues: [
+        ['This Italian dish is topped with tomato sauce and mozzarella', 'What is pizza?'], ['Sushi is traditionally wrapped with this edible seaweed', 'What is nori?'],
+        ['Guacamole is made primarily from this fruit', 'What is an avocado?'] ] },
+    ].map(c => ({ name: c.name, clues: c.clues.map((q, i) => ({ v: 200 * (i + 1), q: q[0], a: q[1], img: '', dd: c.name === 'Movies' && i === 2 })) })),
+  });
+  const blank = (nc = 5, nr = 5, step = 200) => ({
+    title: 'My Jeopardy Game', final: { cat: '', q: '', a: '' },
+    cats: Array.from({ length: nc }, (_, i) => ({ name: 'Category ' + (i + 1), clues: Array.from({ length: nr }, (_, r) => ({ v: step * (r + 1), q: '', a: '', img: '', dd: false })) })),
+  });
+  function fix(b) {
+    if (!b || !Array.isArray(b.cats) || !b.cats.length) throw new Error('That file is not a Jeopardy board.');
+    const cats = b.cats.slice(0, 6).map((c, i) => ({
+      name: String(c.name || 'Category ' + (i + 1)),
+      clues: (c.clues || []).slice(0, 5).map((q, r) => ({ v: +q.v || 200 * (r + 1), q: String(q.q || ''), a: String(q.a || ''), img: String(q.img || ''), dd: !!q.dd })),
+    }));
+    const rows = Math.max(1, Math.min(...cats.map(c => c.clues.length)));
+    if (!isFinite(rows) || rows < 1) throw new Error('Board has no clues.');
+    cats.forEach(c => (c.clues.length = rows));
+    const f = b.final || {};
+    return { title: String(b.title || 'My Jeopardy Game'), cats, final: { cat: String(f.cat || ''), q: String(f.q || ''), a: String(f.a || '') } };
+  }
+  const draft = () => { try { localStorage.setItem(DRAFT_KEY, JSON.stringify(B)); } catch (e) { /* full */ } };
+  const library = () => { try { return JSON.parse(localStorage.getItem(SAVE_KEY)) || {}; } catch (e) { return {}; } };
+
+  function fillSelects() {
+    $('#eCats').innerHTML = [2, 3, 4, 5, 6].map(n => `<option>${n}</option>`).join('');
+    $('#eRows').innerHTML = [1, 2, 3, 4, 5].map(n => `<option>${n}</option>`).join('');
+    $('#eStep').innerHTML = [100, 200, 400, 500, 1000].map(n => `<option value="${n}">$${n} per row</option>`).join('');
+  }
+  function refreshSaved() {
+    const lib = library(), names = Object.keys(lib);
+    $('#eSaved').innerHTML = names.length ? names.map(n => `<option>${esc(n)}</option>`).join('') : '<option value="">(none saved)</option>';
+  }
+  function loadEditor() {
+    $('#eTitle').value = B.title;
+    $('#eCats').value = B.cats.length; $('#eRows').value = B.cats[0].clues.length;
+    const v0 = B.cats[0].clues[0].v; $('#eStep').value = [100, 200, 400, 500, 1000].includes(v0) ? v0 : 200;
+    $('#fCat').value = B.final.cat; $('#fQ').value = B.final.q; $('#fA').value = B.final.a;
+    renderGrid(); refreshSaved();
+  }
+  function renderGrid() {
+    const g = $('#grid'), nc = B.cats.length, nr = B.cats[0].clues.length;
+    g.style.gridTemplateColumns = `repeat(${nc},minmax(0,1fr))`;
+    g.innerHTML = B.cats.map((c, i) => `<div class="hd"><input data-ci="${i}" value="${esc(c.name)}" maxlength="40" aria-label="Category ${i + 1} name"></div>`).join('') +
+      Array.from({ length: nr }, (_, r) => B.cats.map((c, ci) => {
+        const q = c.clues[r], empty = !q.q.trim() || !q.a.trim();
+        return `<div class="cell ${empty ? 'empty' : ''}" data-c="${ci}" data-r="${r}">${money(q.v)}<small>${esc(q.q) || 'empty'}</small>${q.dd ? '<span class="ddtag">DD</span>' : ''}</div>`;
+      }).join('')).join('');
+    draft();
+  }
+  function resize() {
+    const nc = +$('#eCats').value, nr = +$('#eRows').value, step = +$('#eStep').value;
+    while (B.cats.length < nc) B.cats.push({ name: 'Category ' + (B.cats.length + 1), clues: [] });
+    B.cats.length = nc;
+    B.cats.forEach(c => { while (c.clues.length < nr) c.clues.push({ v: step * (c.clues.length + 1), q: '', a: '', img: '', dd: false }); c.clues.length = nr; });
+    renderGrid();
+  }
+  $('#eCats').onchange = $('#eRows').onchange = resize;
+  $('#eStep').onchange = () => { const s = +$('#eStep').value; B.cats.forEach(c => c.clues.forEach((q, r) => (q.v = s * (r + 1)))); renderGrid(); };
+  $('#eTitle').oninput = () => { B.title = $('#eTitle').value; draft(); };
+  ['Cat', 'Q', 'A'].forEach(k => ($('#f' + k).oninput = () => { B.final[k.toLowerCase()] = $('#f' + k).value; draft(); }));
+  $('#grid').addEventListener('input', e => { if (e.target.dataset.ci != null) { B.cats[+e.target.dataset.ci].name = e.target.value; draft(); } });
+
+  let editing = null;
+  $('#grid').addEventListener('click', e => {
+    const cell = e.target.closest('.cell'); if (!cell) return;
+    const c = +cell.dataset.c, r = +cell.dataset.r, q = B.cats[c].clues[r];
+    editing = q;
+    $('#dHead').textContent = B.cats[c].name + ' — ' + money(q.v);
+    $('#dQ').value = q.q; $('#dA').value = q.a; $('#dImg').value = q.img; $('#dV').value = q.v; $('#dDD').checked = q.dd;
+    $('#dlg').showModal(); $('#dQ').focus();
+  });
+  $('#dCancel').onclick = () => $('#dlg').close();
+  $('#dForm').onsubmit = () => {
+    editing.q = $('#dQ').value; editing.a = $('#dA').value; editing.img = $('#dImg').value.trim();
+    editing.v = Math.max(0, +$('#dV').value || 0); editing.dd = $('#dDD').checked;
+    renderGrid();
+  };
+
+  $('#bNew').onclick = () => { if (confirm('Start a blank board? Unsaved changes will be lost.')) { B = blank(); loadEditor(); } };
+  $('#bSample').onclick = () => { if (confirm('Replace the current board with the sample?')) { B = SAMPLE(); loadEditor(); } };
+  $('#bSave').onclick = () => {
+    const lib = library(); const name = (B.title || 'Untitled').trim();
+    lib[name] = B; localStorage.setItem(SAVE_KEY, JSON.stringify(lib)); refreshSaved(); $('#eSaved').value = name;
+    $('#eErr').textContent = ''; toast('Saved “' + name + '”', true);
+  };
+  $('#bLoad').onclick = () => { const l = library()[$('#eSaved').value]; if (l) { B = fix(JSON.parse(JSON.stringify(l))); loadEditor(); } };
+  $('#bDel').onclick = () => { const n = $('#eSaved').value; if (n && confirm('Delete saved game “' + n + '”?')) { const l = library(); delete l[n]; localStorage.setItem(SAVE_KEY, JSON.stringify(l)); refreshSaved(); } };
+  $('#bExport').onclick = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(B, null, 2)], { type: 'application/json' }));
+    a.download = (B.title || 'jeopardy').replace(/[^\w\- ]+/g, '') + '.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  $('#bImport').onclick = () => $('#fImport').click();
+  $('#fImport').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try { B = fix(JSON.parse(await f.text())); loadEditor(); toast('Imported', true); } catch (err) { toast(err.message || 'Could not read that file'); }
+    e.target.value = '';
+  };
+
+  function toast(msg, ok) {
+    const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; if (ok) t.style.background = 'var(--good)', t.style.color = '#04210f';
+    document.body.appendChild(t); setTimeout(() => t.remove(), 2500);
+  }
+
+  /* ================= start / resume ================= */
+  $('#bHost').onclick = () => {
+    const empty = B.cats.reduce((n, c) => n + c.clues.filter(q => !q.q.trim() || !q.a.trim()).length, 0);
+    if (empty && !confirm(empty + ' clue(s) are missing a clue or answer. Start anyway?')) return;
+    $('#eErr').textContent = '';
+    session = null; connect();
+  };
+  function connect() {
+    if (conn) conn.close();
+    conn = UI.connect(() => (session ? { t: 'host:resume', code: session.code, token: session.token } : { t: 'host:create', board: B }), {
+      status: ok => $('#conn').classList.toggle('hidden', ok),
+      hello: m => { session = { code: m.code, token: m.token }; localStorage.setItem(HOST_KEY, JSON.stringify(session)); },
+      err: m => { toast(m.m); if (m.fatal) { localStorage.removeItem(HOST_KEY); session = null; showEditor(); } },
+      state: s => { UI.sfx(prev, s); prev = S; S = s; show('game'); renderGame(s); },
+    });
+  }
+  function show(w) { $('#editor').classList.toggle('hidden', w !== 'editor'); $('#game').classList.toggle('hidden', w !== 'game'); }
+  function showEditor() { if (conn) { conn.close(); conn = null; } S = null; prev = null; show('editor'); checkResume(); }
+  function checkResume() {
+    let h = null; try { h = JSON.parse(localStorage.getItem(HOST_KEY)); } catch (e) { /* none */ }
+    $('#resume').classList.toggle('hidden', !h); if (h) $('#rcode').textContent = h.code;
+  }
+  $('#bResume').onclick = () => { session = JSON.parse(localStorage.getItem(HOST_KEY)); connect(); };
+  $('#bDiscard').onclick = () => { localStorage.removeItem(HOST_KEY); checkResume(); };
+
+  /* ================= game ================= */
+  const send = o => conn && conn.send(o);
+
+  function controls(s) {
+    const cur = s.cur, f = s.final;
+    const B_ = (cls, h, label, extra) => `<button class="${cls}" data-h="${h}" ${extra || ''}>${label}</button>`;
+    switch (s.phase) {
+      case 'lobby': return B_('primary', 'start', 'Start game ▶', s.players.length ? '' : 'disabled') + (s.players.length ? '' : '<span class="muted">Waiting for at least one player…</span>');
+      case 'board': return `<span class="muted">Click a square to pick a clue (DD = Daily Double, only you can see that).</span>` +
+        B_('ghost', 'final', 'Final Jeopardy ▶', s.hasFinal ? '' : 'disabled title="Add a Final Jeopardy clue in the editor"') + B_('ghost small', 'restart', 'Reset game');
+      case 'clue':
+        if (cur.state === 'wager') return `<input id="hw" type="number" min="5" max="${cur.maxWager}" placeholder="Wager (max ${cur.maxWager})" style="width:12em">` +
+          B_('primary', 'wager', 'Set wager for ' + esc(UI.name(s, s.control))) + B_('ghost', 'reveal', 'Skip clue');
+        if (cur.state === 'reading') return B_('primary', 'open', 'Open buzzers <kbd>Space</kbd>', cur.dd ? 'disabled' : '') + B_('ghost', 'reveal', 'Reveal answer');
+        if (cur.state === 'open') return B_('ghost', 'lock', 'Lock buzzers') + B_('ghost', 'reveal', 'Reveal answer');
+        if (cur.state === 'buzzed') return `<button class="good" data-h="judge" data-correct="1">✔ Correct <kbd>Y</kbd></button><button class="bad" data-h="judge" data-correct="0">✘ Incorrect <kbd>N</kbd></button>` + B_('ghost', 'reveal', 'Skip / reveal');
+        return B_('primary', 'next', 'Back to board <kbd>Space</kbd>');
+      case 'final_wager': return B_('primary', 'finalClue', 'Show Final clue ▶') + `<span class="muted">${f.wagered.length}/${s.players.length} wagers in (missing = $0)</span>`;
+      case 'final_clue': return B_('primary', 'finalReveal', 'Reveal answers ▶') + `<span class="muted">${f.answered.length}/${s.players.length} answered</span>`;
+      case 'final_reveal':
+        return `<div style="width:100%;display:grid;gap:8px;justify-items:center">` + s.players.map(p => {
+          const rv = f.revealed[p.id];
+          const act = !rv ? `<button class="small primary" data-h="finalShow" data-pid="${p.id}">Show</button>` :
+            rv.correct === null ? `<span><button class="small good" data-h="finalJudge" data-pid="${p.id}" data-correct="1">✔</button> <button class="small bad" data-h="finalJudge" data-pid="${p.id}" data-correct="0">✘</button></span>` :
+              (rv.correct ? '✔' : '✘');
+          return `<div class="frow"><span><b>${esc(p.name)}</b> <span class="muted">${money(p.score)}</span><br><span class="muted">“${esc(f.answers[p.id] || '—')}”</span></span><span>wager ${money(f.wagers[p.id] || 0)}</span>${act}</div>`;
+        }).join('') + `</div>` + B_('primary', 'end', 'Finish game 🏆');
+      case 'over': return B_('primary', 'restart', 'Play again (reset scores)') + B_('ghost', 'editor', 'Back to editor');
+    }
+    return '';
+  }
+
+  function players(s) {
+    const cur = s.cur;
+    if (!s.players.length) return '<div class="muted">Nobody yet. Share the code!</div>';
+    return s.players.map(p => {
+      const c = ['prow']; if (cur && cur.state === 'buzzed' && cur.buzzer === p.id) c.push('buzzed'); if (cur && cur.tried.includes(p.id)) c.push('tried');
+      return `<div class="${c.join(' ')}"><span class="dot ${p.connected ? '' : 'off'}"></span><b>${esc(p.name)}</b>
+        <span class="sc ${p.score < 0 ? 'neg' : ''}" data-h="score" data-pid="${p.id}" title="Click to edit score">${money(p.score)}</span>
+        <button class="small ghost ${s.control === p.id ? 'on' : ''}" data-h="setControl" data-pid="${p.id}" title="Give control">★</button>
+        <button class="small ghost" data-h="kick" data-pid="${p.id}" title="Remove player">✕</button></div>`;
+    }).join('');
+  }
+
+  const invite = s => s.publicUrl + '/?code=' + s.code;
+  function online(s) {
+    const t = s.tunnel, btn = (cls, h, label) => `<button class="${cls}" style="width:100%;margin-top:.5em" data-h="${h}">${label}</button>`;
+    const note = text => `<p class="muted" style="font-size:.85rem;margin:.6em 0 0">${text}</p>`;
+    if (t.status === 'p2p') return '<h3>Invite link</h3>' + `<input readonly aria-label="Invite link" value="${esc(invite(s))}" onfocus="this.select()">` +
+      btn('primary', 'copy', '📋 Copy invite link') + note('Friends anywhere can open this. Keep this tab open while you play: the game runs in it.');
+    if (t.status === 'on') return '<h3>Online link</h3>' + `<input readonly aria-label="Invite link" value="${esc(invite(s))}" onfocus="this.select()">` +
+      btn('primary', 'copy', '📋 Copy invite link') + btn('ghost small', 'tunnel:stop', 'Turn off') + note('Anyone with this link can reach the game. You get a new link each time. If it will not open at first, wait a minute and retry.');
+    if (t.status === 'downloading') return `<b>Downloading the tunnel tool… ${t.progress}%</b>` + btn('ghost small', 'tunnel:stop', 'Cancel');
+    if (t.status === 'starting') return '<b>Creating your link…</b>' + btn('ghost small', 'tunnel:stop', 'Cancel');
+    return (t.status === 'error' ? `<p class="err">${esc(t.error)}</p>` : '') + btn('primary', 'tunnel:start', t.status === 'error' ? '🌐 Try again' : '🌐 Play online') +
+      note('Makes a public link for friends anywhere, such as over Discord. The first time, it downloads Cloudflare’s tunnel tool (56 MB). Cloudflare’s terms of use apply.');
+  }
+
+  function renderGame(s) {
+    $('#gTitle').textContent = s.title; $('#gCode').textContent = s.code;
+    $('#aDisplay').href = 'display.html?code=' + s.code;
+    UI.setHTML($('#stage'), UI.stage(s, { pick: s.phase === 'board' }));
+    UI.setHTML($('#controls'), controls(s));
+    UI.setHTML($('#players'), players(s));
+    UI.setHTML($('#online'), online(s));
+    if (document.activeElement !== $('#sBuzz')) $('#sBuzz').value = s.settings.buzzSecs;
+    if (document.activeElement !== $('#sAns')) $('#sAns').value = s.settings.answerSecs;
+  }
+  const sendSettings = () => send({ t: 'settings', buzzSecs: $('#sBuzz').value, answerSecs: $('#sAns').value });
+  $('#sBuzz').onchange = $('#sAns').onchange = sendSettings;
+  $('#bMute').onclick = () => { UI.muted = !UI.muted; $('#bMute').textContent = UI.muted ? '🔇' : '🔊'; };
+
+  document.addEventListener('click', e => {
+    if (!S) return;
+    const cell = e.target.closest('#stage .cell');
+    if (cell && S.phase === 'board' && !cell.classList.contains('used')) return send({ t: 'pick', c: +cell.dataset.c, r: +cell.dataset.r });
+    const b = e.target.closest('[data-h]'); if (!b || b.disabled) return;
+    const h = b.dataset.h, pid = b.dataset.pid;
+    if (h === 'editor') { if (confirm('End this game and go back to the editor? Players will be disconnected.')) { send({ t: 'tunnel:stop' }); localStorage.removeItem(HOST_KEY); session = null; showEditor(); } }
+    else if (h === 'copy') navigator.clipboard.writeText(invite(S)).then(() => toast('Invite link copied', true), () => toast('Select the link and press Ctrl+C'));
+    else if (h === 'score') { const p = S.players.find(x => x.id === pid), v = prompt('New score for ' + p.name, p.score); if (v !== null && v.trim() !== '' && !isNaN(+v)) send({ t: 'adjust', pid, delta: Math.round(+v) - p.score }); }
+    else if (h === 'kick') { if (confirm('Remove ' + UI.name(S, pid) + ' from the game?')) send({ t: 'kick', pid }); }
+    else if (h === 'restart') { if (confirm('Reset all scores and clues?')) send({ t: 'restart' }); }
+    else if (h === 'wager') { const n = parseInt(($('#hw') || {}).value, 10); if (!isNaN(n)) send({ t: 'wager', amount: n }); }
+    else if (h === 'final') { send({ t: 'final' }); }
+    else send({ t: h, pid, correct: b.dataset.correct === '1' });
+  });
+  addEventListener('keydown', e => {
+    if (!S || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) || e.ctrlKey || e.metaKey) return;
+    const cur = S.cur;
+    if (e.code === 'Space') {
+      e.preventDefault();
+      if (S.phase === 'clue' && cur) { if (cur.state === 'reading' && !cur.dd) send({ t: 'open' }); else if (cur.state === 'answer') send({ t: 'next' }); }
+    } else if (S.phase === 'clue' && cur && cur.state === 'buzzed') {
+      if (e.key === 'y' || e.key === 'Y') send({ t: 'judge', correct: true });
+      if (e.key === 'n' || e.key === 'N') send({ t: 'judge', correct: false });
+    }
+  });
+
+  /* ================= boot ================= */
+  UI.loadInfo().then(() => S && renderGame(S));
+  fillSelects();
+  try { B = fix(JSON.parse(localStorage.getItem(DRAFT_KEY))); } catch (e) { B = SAMPLE(); }
+  loadEditor(); checkResume();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Jeopardy — Player</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  body { display: flex; flex-direction: column; min-height: 100dvh; touch-action: manipulation; }
+  header { display: flex; justify-content: space-between; align-items: center; padding: .6em 1em; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header .sc { font-family: var(--display); font-size: 1.7rem; color: var(--gold); }
+  header .sc.neg { color: var(--bad); }
+  main { flex: 1; display: flex; flex-direction: column; padding: 14px; gap: 14px; }
+  .msg { margin: auto; text-align: center; font-size: 1.3rem; }
+  .qbox { background: var(--cell); border-radius: 12px; padding: .8em 1em; text-align: center; font-family: Georgia, serif; font-weight: 700; text-transform: uppercase; }
+  .qbox small { display: block; color: var(--gold); font-family: var(--display); letter-spacing: .08em; margin-bottom: .3em; }
+  .buzz {
+    flex: 1; min-height: 240px; width: 100%; border-radius: 28px; font-family: var(--display); font-size: clamp(2.5rem, 14vw, 5rem); letter-spacing: .06em;
+    border: 0; border-bottom: 10px solid rgba(0,0,0,.35); background: #3a4278; color: #cfd6ff; user-select: none; -webkit-user-select: none;
+  }
+  .buzz.go { background: var(--good); color: #04210f; box-shadow: 0 0 40px #2ecc7199; animation: pulse 0.7s infinite alternate; }
+  .buzz.me { background: var(--gold); color: #1a1500; }
+  .buzz.them { background: #7a2331; color: #ffd0d6; font-size: clamp(1.6rem, 8vw, 3rem); }
+  .buzz small { display: block; font-family: "Segoe UI", sans-serif; font-size: 1rem; letter-spacing: 0; margin-top: .4em; font-weight: 600; }
+  .conn { position: static; }
+  .stage .clue { min-height: 30vh; }
+  .stage .board { display: none; }
+</style>
+</head>
+<body>
+<div id="conn" class="conn hidden">Reconnecting…</div>
+<header><div><b id="nm"></b> <span class="muted" id="cd"></span></div><div class="sc" id="sc">$0</div></header>
+<main id="app"><div class="msg muted">Connecting…</div></main>
+<script src="ui.js"></script>
+<script src="peerjs.min.js"></script>
+<script src="relay.js"></script>
+<script src="engine.js"></script>
+<script src="p2p.js"></script>
+<script>
+(() => {
+  const { esc, money, $ } = UI;
+  const P = new URLSearchParams(location.search);
+  const code = (P.get('code') || '').toUpperCase(), name = P.get('name') || '';
+  if (!code || !name) location.replace('index.html' + (code ? '?code=' + code : ''));
+  const key = 'jp_p_' + code;
+  const app = $('#app');
+  let prev = null, last = null, you = null, buzzedLocal = false;
+
+  const conn = UI.connect(() => ({ t: 'join', code, name, token: localStorage.getItem(key) || undefined }), {
+    status: ok => $('#conn').classList.toggle('hidden', ok),
+    hello: m => { localStorage.setItem(key, m.token); you = m.pid; },
+    err: m => {
+      if (m.fatal) { localStorage.removeItem(key); }
+      app.innerHTML = `<div class="msg"><p class="err">${esc(m.m)}</p><a class="btn primary" style="display:inline-block;text-decoration:none;padding:.7em 1.4em;border-radius:10px" href="index.html?code=${esc(code)}">Back</a></div>`;
+      app.__html = null; last = null;
+    },
+    kicked: () => { localStorage.removeItem(key); app.innerHTML = '<div class="msg">You were removed from the game.</div>'; },
+    state: s => { UI.sfx(prev, s); if (navigator.vibrate && s.cur && s.cur.state === 'open' && (!prev || !prev.cur || prev.cur.state !== 'open')) navigator.vibrate(60); prev = s; last = s; render(s); },
+  });
+
+  function render(s) {
+    const me = s.players.find(p => p.id === s.you);
+    if (!me) return;
+    $('#nm').textContent = me.name; $('#cd').textContent = '· ' + s.code;
+    $('#sc').textContent = money(me.score); $('#sc').classList.toggle('neg', me.score < 0);
+    UI.setHTML(app, body(s, me));
+  }
+
+  function wagerForm(label, max, min, id, btn) {
+    return `<div class="card center"><div style="font-size:1.2rem;margin-bottom:.4em">${label}</div>
+      <div class="muted">Max ${money(max)}</div>
+      <input id="${id}" type="number" inputmode="numeric" min="${min}" max="${max}" placeholder="${min}–${max}" style="font-size:1.6rem;text-align:center;margin:.6em 0">
+      <div class="row" style="justify-content:center"><button class="small ghost" data-fill="${id}:${max}">All in</button></div>
+      <button class="primary" style="width:100%;margin-top:.8em;font-size:1.2rem" data-act="${btn}">Lock in wager</button></div>`;
+  }
+
+  function body(s, me) {
+    const cur = s.cur, f = s.final;
+    switch (s.phase) {
+      case 'lobby': return `<div class="msg">You're in, <b>${esc(me.name)}</b>!<br><span class="muted">Waiting for the host to start…</span></div>`;
+      case 'board':
+        return `<div class="msg">${s.control === me.id ? '<b style="color:var(--gold)">★ You have control!</b><br>Tell the host which clue you want.' : (s.control ? `<b>${esc(UI.name(s, s.control))}</b> has control.` : 'Waiting for the host to pick a clue…')}</div>`;
+      case 'clue': {
+        const cat = s.cats[cur.c].name;
+        if (cur.state === 'wager') {
+          if (s.control === me.id) return `<div class="msg"><div class="dd">DAILY DOUBLE!</div></div>` + wagerForm('How much do you wager?', cur.maxWager, 5, 'wg', 'wager');
+          return `<div class="msg"><div class="dd">DAILY DOUBLE!</div><br>${esc(UI.name(s, s.control))} is wagering…</div>`;
+        }
+        let h = `<div class="qbox"><small>${esc(cat)} — ${money(cur.dd ? cur.wager : cur.v)}</small>${esc(cur.q)}</div>`;
+        const tried = cur.tried.includes(me.id);
+        if (cur.state === 'answer') {
+          h += `<div class="qbox" style="background:var(--panel2)"><small>Answer</small>${esc(cur.a)}</div>`;
+          h += `<div class="msg">${cur.result === 'correct' ? (cur.buzzer === me.id ? '<span class="status open">✔ You got it!</span>' : `✔ ${esc(UI.name(s, cur.buzzer))} got it`) : cur.result === 'wrong' ? '✘ Incorrect' : 'Nobody got it'}</div>`;
+        } else if (cur.dd) {
+          h += `<div class="buzz ${cur.buzzer === me.id ? 'me' : 'them'}" style="pointer-events:none">${cur.buzzer === me.id ? 'ANSWER!<small>Say it out loud</small>' : esc(UI.name(s, cur.buzzer)) + ' is answering'}</div>`;
+        } else if (cur.state === 'open') {
+          h += tried ? '<div class="buzz" style="pointer-events:none">LOCKED OUT<small>You already tried this one</small></div>'
+            : '<button class="buzz go" data-buzz>BUZZ!</button>';
+        } else if (cur.state === 'buzzed') {
+          h += cur.buzzer === me.id ? '<div class="buzz me" style="pointer-events:none">YOU’RE UP!<small>Say your answer out loud</small></div>'
+            : `<div class="buzz them" style="pointer-events:none">${esc(UI.name(s, cur.buzzer))} buzzed in</div>`;
+        } else {
+          h += `<div class="buzz" style="pointer-events:none">WAIT…<small>${tried ? 'You already tried' : 'Buzzers open soon'}</small></div>`;
+        }
+        return h;
+      }
+      case 'final_wager':
+        if (f.myMax <= 0) return `<div class="msg"><b>Final Jeopardy</b><br>${esc(f.cat)}<br><span class="muted">You have no money to wager — you'll still answer for fun.</span></div>`;
+        if (f.myWager != null) return `<div class="msg"><b>Final Jeopardy</b><br>${esc(f.cat)}<br><br>Wager locked: <b style="color:var(--gold)">${money(f.myWager)}</b><br><span class="muted">Waiting for others…</span></div>`;
+        return `<div class="msg" style="margin-bottom:0"><b>Final Jeopardy</b><br>${esc(f.cat)}</div>` + wagerForm('Your wager', f.myMax, 0, 'wg', 'fwager');
+      case 'final_clue':
+        return `<div class="qbox"><small>${esc(f.cat)}</small>${esc(f.q)}</div>
+          <div class="card"><label for="fa">Your answer</label><textarea id="fa" maxlength="200" placeholder="What is…?">${esc(f.myAnswer)}</textarea>
+          <button class="primary" style="width:100%;margin-top:.8em" data-act="fanswer">${f.myAnswer ? 'Update answer' : 'Submit answer'}</button>
+          ${f.myAnswer ? '<p class="center" style="color:var(--good)">✔ Submitted</p>' : ''}</div>`;
+      default:
+        return `<div class="stage">${UI.stage(s)}</div>` + (s.phase === 'over' ? '' : '');
+    }
+  }
+
+  // events
+  const val = id => { const e = document.getElementById(id); return e ? e.value : ''; };
+  app.addEventListener('pointerdown', e => {
+    if (e.target.closest('[data-buzz]')) { e.preventDefault(); conn.send({ t: 'buzz' }); if (navigator.vibrate) navigator.vibrate(40); }
+  });
+  addEventListener('keydown', e => { if (e.code === 'Space' && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) { e.preventDefault(); if (last && last.cur && last.cur.state === 'open') conn.send({ t: 'buzz' }); } });
+  app.addEventListener('click', e => {
+    const fill = e.target.closest('[data-fill]');
+    if (fill) { const [id, v] = fill.dataset.fill.split(':'); document.getElementById(id).value = v; return; }
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    if (b.dataset.act === 'wager' || b.dataset.act === 'fwager') {
+      const n = parseInt(val('wg'), 10);
+      if (isNaN(n)) return;
+      conn.send({ t: 'wager', amount: n });
+    } else if (b.dataset.act === 'fanswer') conn.send({ t: 'answer', text: val('fa') });
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jeopardy — Join a game</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  .wrap { max-width: 440px; margin: 0 auto; padding: 8vh 18px 30px; }
+  .logo { font-size: clamp(3rem, 14vw, 5rem); text-align: center; margin: 0 0 .3em; }
+  input#code { text-transform: uppercase; letter-spacing: .4em; text-align: center; font-family: var(--display); font-size: 2rem; }
+  button.primary { width: 100%; margin-top: 1.2em; font-size: 1.2rem; }
+  .host { text-align: center; margin-top: 2em; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1 class="logo">JEOPARDY!</h1>
+  <form class="card" id="f">
+    <label for="code">Game code</label>
+    <input id="code" maxlength="4" autocomplete="off" autocapitalize="characters" placeholder="ABCD" required>
+    <label for="name">Your name</label>
+    <input id="name" maxlength="20" autocomplete="off" placeholder="Name" required>
+    <button class="primary" type="submit">Join game</button>
+  </form>
+  <p class="host muted" id="hostlink">Running the game? <a href="host.html">Host a game</a></p>
+</div>
+<script>window.JP_P2P = true;</script>
+<script>
+  const p = new URLSearchParams(location.search);
+  const code = document.getElementById('code'), name = document.getElementById('name');
+  code.value = (p.get('code') || '').toUpperCase();
+  name.value = localStorage.getItem('jp_name') || '';
+  (code.value ? name : code).focus();
+  // Only the computer running the game can host
+  if (!window.JP_P2P && !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) document.getElementById('hostlink').classList.add('hidden');
+  document.getElementById('f').onsubmit = e => {
+    e.preventDefault();
+    localStorage.setItem('jp_name', name.value.trim());
+    location.href = 'play.html?code=' + encodeURIComponent(code.value.trim().toUpperCase()) + '&name=' + encodeURIComponent(name.value.trim());
+  };
+</script>
+</body>
+</html>
