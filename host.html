@@ -35,6 +35,10 @@
   .frow { display: grid; grid-template-columns: 1fr auto auto; gap: .8em; align-items: center; background: #0007; border-radius: 10px; padding: .5em .9em; width: min(720px, 100%); text-align: left; }
   kbd { background: #0006; border-radius: 4px; padding: 0 .4em; font-size: .8em; }
   .stage .clue { min-height: 40vh; }
+  #tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  #tabs button.on { background: var(--gold); color: #1a1500; }
+  #tabs small { font-weight: 400; opacity: .7; margin-right: .5em; }
+  #addMini { width: auto; }
   label.opt { display: flex; align-items: center; gap: .6em; margin: .7em 0 0; font-size: .95rem; text-transform: none; letter-spacing: 0; color: var(--text); cursor: pointer; }
   label.opt input { width: auto; flex: none; }
   label.opt input[type=color] { width: 3em; height: 2.2em; padding: 2px; cursor: pointer; }
@@ -61,25 +65,44 @@
     <div class="card" style="margin-bottom:16px">
       <div class="grid2">
         <div style="grid-column: span 2"><label for="eTitle">Game title</label><input id="eTitle" maxlength="60"></div>
-        <div><label for="eCats">Categories</label><select id="eCats"></select></div>
-        <div><label for="eRows">Clues per category</label><select id="eRows"></select></div>
-        <div><label for="eStep">Value step</label><select id="eStep"></select></div>
         <div><label for="eSaved">Saved games</label>
           <div class="row" style="flex-wrap:nowrap"><select id="eSaved" class="grow"></select><button class="small ghost" id="bLoad">Load</button><button class="small ghost" id="bDel">✕</button></div></div>
       </div>
     </div>
 
-    <div id="grid" class="board ed-grid"></div>
-    <p class="muted center">Click a category name to rename it. Click a square to edit its clue, answer, picture, or mark it a Daily Double.</p>
+    <div id="tabs"></div>
+    <div class="row" style="margin-bottom:10px">
+      <button class="ghost small" id="bAddBoard">＋ Board after this</button>
+      <select id="addMini" aria-label="Add a minigame after this">
+        <option value="">＋ Minigame after this…</option><option value="final">Final Jeopardy</option>
+      </select>
+      <span class="grow"></span>
+      <button class="ghost small" id="bEarlier">◀ Move earlier</button>
+      <button class="ghost small" id="bLater">Move later ▶</button>
+      <button class="ghost small" id="bDelStage">Delete</button>
+    </div>
 
-    <div class="card" style="margin:16px 0">
+    <div id="boardEd">
+      <div class="card" style="margin-bottom:12px">
+        <div class="grid2">
+          <div><label for="eName">Board name</label><input id="eName" maxlength="40"></div>
+          <div><label for="eCats">Categories</label><select id="eCats"></select></div>
+          <div><label for="eRows">Clues per category</label><select id="eRows"></select></div>
+          <div><label for="eStep">Value step</label><select id="eStep"></select></div>
+          <div id="customBox" class="hidden"><label for="eCustom">Custom step ($)</label><input id="eCustom" type="number" min="1" max="20000" step="1"></div>
+        </div>
+      </div>
+      <div id="grid" class="board ed-grid"></div>
+      <p class="muted center">Click a category name to rename it. Click a square to edit its clue, answer, picture, or mark it a Daily Double.</p>
+    </div>
+
+    <div id="finalEd" class="card hidden" style="margin-bottom:16px">
       <h3 class="logo" style="font-size:1.4rem">Final Jeopardy</h3>
       <div class="grid2">
         <div><label for="fCat">Category</label><input id="fCat" maxlength="40"></div>
         <div style="grid-column: span 2"><label for="fQ">Clue</label><input id="fQ" maxlength="600"></div>
         <div><label for="fA">Answer</label><input id="fA" maxlength="300"></div>
       </div>
-      <p class="muted" style="margin-bottom:0">Leave the clue blank to skip Final Jeopardy.</p>
     </div>
 
     <div class="row" style="justify-content:flex-end">
@@ -96,7 +119,7 @@
       <label for="dA">Answer</label><input id="dA" maxlength="300">
       <label for="dImg">Picture URL (optional, https://…)</label><input id="dImg" maxlength="500" placeholder="https://…">
       <div class="row" style="margin-top:.8em">
-        <div class="grow"><label for="dV" style="margin-top:0">Value</label><input id="dV" type="number" min="0" step="50"></div>
+        <div class="grow"><label for="dV" style="margin-top:0">Value</label><input id="dV" type="number" min="0" step="1"></div>
         <label style="display:flex;align-items:center;gap:.5em;margin:1.2em 0 0;font-size:1rem;text-transform:none;color:var(--text)"><input id="dDD" type="checkbox" style="width:auto"> Daily Double</label>
       </div>
       <div class="row" style="justify-content:flex-end;margin-top:1em"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="primary" id="dOk" value="ok">Save</button></div>
@@ -148,7 +171,22 @@
   let B, conn = null, session = null, S = null, prev = null;
 
   /* ================= editor ================= */
-  const SAMPLE = () => ({
+  // A game is a list of stages played in order: boards and minigames
+  const STEPS = [100, 200, 400, 500, 1000];
+  const BOARD_NAMES = ['Jeopardy!', 'Double Jeopardy!', 'Triple Jeopardy!'];
+  const MINIGAMES = { final: { name: 'Final Jeopardy', blank: () => ({ type: 'final', cat: '', q: '', a: '' }) } };
+  let si = 0, customStep = false;          // stage being edited; "Custom" chosen in the step list
+  const R = () => B.stages[si];
+  const boardName = n => BOARD_NAMES[n] || 'Round ' + (n + 1);
+  const stageName = s => (s.type === 'board' ? s.name : MINIGAMES[s.type].name);
+  const newClue = v => ({ v, q: '', a: '', img: '', dd: false });
+  const blankBoard = (n, nc, nr, step) => ({
+    type: 'board', name: boardName(n), step,
+    cats: Array.from({ length: nc }, (_, c) => ({ name: 'Category ' + (c + 1), clues: Array.from({ length: nr }, (_, r) => newClue(step * (r + 1))) })),
+  });
+  const blank = () => ({ title: 'My Jeopardy Game', stages: [blankBoard(0, 5, 5, 200)] });
+
+  const SAMPLE = () => fix({
     title: 'Sample Game', final: { cat: 'World Capitals', q: 'This city on the Danube is the capital of Hungary.', a: 'What is Budapest?' },
     cats: [
       { name: 'Science', clues: [
@@ -165,21 +203,31 @@
         ['Guacamole is made primarily from this fruit', 'What is an avocado?'] ] },
     ].map(c => ({ name: c.name, clues: c.clues.map((q, i) => ({ v: 200 * (i + 1), q: q[0], a: q[1], img: '', dd: c.name === 'Movies' && i === 2 })) })),
   });
-  const blank = (nc = 5, nr = 5, step = 200) => ({
-    title: 'My Jeopardy Game', final: { cat: '', q: '', a: '' },
-    cats: Array.from({ length: nc }, (_, i) => ({ name: 'Category ' + (i + 1), clues: Array.from({ length: nr }, (_, r) => ({ v: step * (r + 1), q: '', a: '', img: '', dd: false })) })),
-  });
+
+  // Tidy up a loaded game, including ones saved by earlier versions
   function fix(b) {
-    if (!b || !Array.isArray(b.cats) || !b.cats.length) throw new Error('That file is not a Jeopardy board.');
-    const cats = b.cats.slice(0, 6).map((c, i) => ({
-      name: String(c.name || 'Category ' + (i + 1)),
-      clues: (c.clues || []).slice(0, 5).map((q, r) => ({ v: +q.v || 200 * (r + 1), q: String(q.q || ''), a: String(q.a || ''), img: String(q.img || ''), dd: !!q.dd })),
-    }));
-    const rows = Math.max(1, Math.min(...cats.map(c => c.clues.length)));
-    if (!isFinite(rows) || rows < 1) throw new Error('Board has no clues.');
-    cats.forEach(c => (c.clues.length = rows));
-    const f = b.final || {};
-    return { title: String(b.title || 'My Jeopardy Game'), cats, final: { cat: String(f.cat || ''), q: String(f.q || ''), a: String(f.a || '') } };
+    let list = b && b.stages;
+    if (!list && b) {
+      const rounds = b.rounds || (b.cats && [{ cats: b.cats, after: { ...b.final, type: b.final && b.final.q ? 'final' : 'none' } }]);
+      list = rounds && rounds.flatMap(r => [{ ...r, type: 'board' }, ...(r.after && r.after.type === 'final' ? [r.after] : [])]);
+    }
+    if (!Array.isArray(list) || !list.length) throw new Error('That file is not a Jeopardy game.');
+    let boards = 0;
+    return {
+      title: String(b.title || 'My Jeopardy Game'),
+      stages: list.map(s => {
+        if (s.type === 'final') return { type: 'final', cat: String(s.cat || ''), q: String(s.q || ''), a: String(s.a || '') };
+        const n = boards++;
+        const cats = (s.cats || []).slice(0, 6).map((c, i) => ({
+          name: String(c.name || 'Category ' + (i + 1)),
+          clues: (c.clues || []).slice(0, 5).map((q, r) => ({ v: +q.v || 200 * (r + 1), q: String(q.q || ''), a: String(q.a || ''), img: String(q.img || ''), dd: !!q.dd })),
+        }));
+        const rows = Math.min(...cats.map(c => c.clues.length));
+        if (!isFinite(rows) || rows < 1) throw new Error('Board ' + (n + 1) + ' has no clues.');
+        cats.forEach(c => (c.clues.length = rows));
+        return { type: 'board', name: String(s.name || boardName(n)), step: +s.step || cats[0].clues[0].v, cats };
+      }),
+    };
   }
   const draft = () => { try { localStorage.setItem(DRAFT_KEY, JSON.stringify(B)); } catch (e) { /* full */ } };
   const library = () => { try { return JSON.parse(localStorage.getItem(SAVE_KEY)) || {}; } catch (e) { return {}; } };
@@ -187,48 +235,108 @@
   function fillSelects() {
     $('#eCats').innerHTML = [2, 3, 4, 5, 6].map(n => `<option>${n}</option>`).join('');
     $('#eRows').innerHTML = [1, 2, 3, 4, 5].map(n => `<option>${n}</option>`).join('');
-    $('#eStep').innerHTML = [100, 200, 400, 500, 1000].map(n => `<option value="${n}">$${n} per row</option>`).join('');
+    $('#eStep').innerHTML = STEPS.map(n => `<option value="${n}">$${n} per row</option>`).join('') + '<option value="custom">Custom…</option>';
   }
   function refreshSaved() {
     const lib = library(), names = Object.keys(lib);
     $('#eSaved').innerHTML = names.length ? names.map(n => `<option>${esc(n)}</option>`).join('') : '<option value="">(none saved)</option>';
   }
-  function loadEditor() {
+  function loadEditor() { // after the whole game changed
+    si = 0;
     $('#eTitle').value = B.title;
-    $('#eCats').value = B.cats.length; $('#eRows').value = B.cats[0].clues.length;
-    const v0 = B.cats[0].clues[0].v; $('#eStep').value = [100, 200, 400, 500, 1000].includes(v0) ? v0 : 200;
-    $('#fCat').value = B.final.cat; $('#fQ').value = B.final.q; $('#fA').value = B.final.a;
-    renderGrid(); refreshSaved();
+    loadStage(); refreshSaved();
+  }
+  function loadStage() { // after switching to another board or minigame
+    const s = R(), isBoard = s.type === 'board';
+    $('#boardEd').classList.toggle('hidden', !isBoard);
+    $('#finalEd').classList.toggle('hidden', s.type !== 'final');
+    $('#bEarlier').disabled = si === 0;
+    $('#bLater').disabled = si === B.stages.length - 1;
+    $('#bDelStage').disabled = B.stages.length < 2;
+    renderTabs();
+    if (s.type === 'final') { $('#fCat').value = s.cat; $('#fQ').value = s.q; $('#fA').value = s.a; draft(); return; }
+    customStep = !STEPS.includes(s.step);
+    $('#eName').value = s.name;
+    $('#eCats').value = s.cats.length; $('#eRows').value = s.cats[0].clues.length;
+    $('#eStep').value = customStep ? 'custom' : s.step;
+    $('#eCustom').value = s.step;
+    $('#customBox').classList.toggle('hidden', !customStep);
+    renderGrid();
+  }
+  function renderTabs() {
+    $('#tabs').innerHTML = B.stages.map((s, i) => `<button class="${i === si ? 'on' : ''}" data-tab="${i}"><small>${i + 1}</small>${esc(stageName(s) || 'Board')}${s.type !== 'board' && s.cat ? ': ' + esc(s.cat) : ''}</button>`).join('');
   }
   function renderGrid() {
-    const g = $('#grid'), nc = B.cats.length, nr = B.cats[0].clues.length;
-    g.style.gridTemplateColumns = `repeat(${nc},minmax(0,1fr))`;
-    g.innerHTML = B.cats.map((c, i) => `<div class="hd"><input data-ci="${i}" value="${esc(c.name)}" maxlength="40" aria-label="Category ${i + 1} name"></div>`).join('') +
-      Array.from({ length: nr }, (_, r) => B.cats.map((c, ci) => {
+    const g = $('#grid'), cats = R().cats, nr = cats[0].clues.length;
+    g.style.gridTemplateColumns = `repeat(${cats.length},minmax(0,1fr))`;
+    g.innerHTML = cats.map((c, i) => `<div class="hd"><input data-ci="${i}" value="${esc(c.name)}" maxlength="40" aria-label="Category ${i + 1} name"></div>`).join('') +
+      Array.from({ length: nr }, (_, r) => cats.map((c, ci) => {
         const q = c.clues[r], empty = !q.q.trim() || !q.a.trim();
         return `<div class="cell ${empty ? 'empty' : ''}" data-c="${ci}" data-r="${r}">${money(q.v)}<small>${esc(q.q) || 'empty'}</small>${q.dd ? '<span class="ddtag">DD</span>' : ''}</div>`;
       }).join('')).join('');
     draft();
   }
   function resize() {
-    const nc = +$('#eCats').value, nr = +$('#eRows').value, step = +$('#eStep').value;
-    while (B.cats.length < nc) B.cats.push({ name: 'Category ' + (B.cats.length + 1), clues: [] });
-    B.cats.length = nc;
-    B.cats.forEach(c => { while (c.clues.length < nr) c.clues.push({ v: step * (c.clues.length + 1), q: '', a: '', img: '', dd: false }); c.clues.length = nr; });
+    const cats = R().cats, nc = +$('#eCats').value, nr = +$('#eRows').value;
+    while (cats.length < nc) cats.push({ name: 'Category ' + (cats.length + 1), clues: [] });
+    cats.length = nc;
+    cats.forEach(c => { while (c.clues.length < nr) c.clues.push(newClue(R().step * (c.clues.length + 1))); c.clues.length = nr; });
     renderGrid();
   }
+  function setStep(step) {
+    R().step = step;
+    R().cats.forEach(c => c.clues.forEach((q, r) => (q.v = step * (r + 1))));
+    renderGrid();
+  }
+  // New things go right after the one being edited
+  function addStage(stage) {
+    B.stages.splice(++si, 0, stage);
+    loadStage();
+  }
+  $('#bAddBoard').onclick = () => {
+    const boards = B.stages.filter(s => s.type === 'board'), like = R().type === 'board' ? R() : boards[0];
+    const step = boards.length ? Math.min(20000, boards[0].step * (boards.length + 1)) : 200; // Double Jeopardy is worth double
+    addStage(blankBoard(boards.length, like ? like.cats.length : 5, like ? like.cats[0].clues.length : 5, step));
+  };
+  $('#addMini').onchange = () => {
+    const kind = $('#addMini').value;
+    $('#addMini').value = '';
+    if (kind) addStage(MINIGAMES[kind].blank());
+  };
+  function move(by) {
+    const [s] = B.stages.splice(si, 1);
+    B.stages.splice((si += by), 0, s);
+    loadStage();
+  }
+  $('#bEarlier').onclick = () => move(-1);
+  $('#bLater').onclick = () => move(1);
+  $('#bDelStage').onclick = () => {
+    if (B.stages.length < 2 || !confirm('Delete “' + stageName(R()) + '” (step ' + (si + 1) + ')?')) return;
+    B.stages.splice(si, 1); si = Math.max(0, si - 1); loadStage();
+  };
+  $('#tabs').addEventListener('click', e => {
+    const b = e.target.closest('[data-tab]');
+    if (b) { si = +b.dataset.tab; loadStage(); }
+  });
   $('#eCats').onchange = $('#eRows').onchange = resize;
-  $('#eStep').onchange = () => { const s = +$('#eStep').value; B.cats.forEach(c => c.clues.forEach((q, r) => (q.v = s * (r + 1)))); renderGrid(); };
+  $('#eStep').onchange = () => {
+    customStep = $('#eStep').value === 'custom';
+    $('#customBox').classList.toggle('hidden', !customStep);
+    if (customStep) { $('#eCustom').value = R().step; $('#eCustom').focus(); $('#eCustom').select(); }
+    else setStep(+$('#eStep').value);
+  };
+  $('#eCustom').oninput = () => { const n = Math.round(+$('#eCustom').value); if (n >= 1) setStep(Math.min(20000, n)); };
   $('#eTitle').oninput = () => { B.title = $('#eTitle').value; draft(); };
-  ['Cat', 'Q', 'A'].forEach(k => ($('#f' + k).oninput = () => { B.final[k.toLowerCase()] = $('#f' + k).value; draft(); }));
-  $('#grid').addEventListener('input', e => { if (e.target.dataset.ci != null) { B.cats[+e.target.dataset.ci].name = e.target.value; draft(); } });
+  $('#eName').oninput = () => { R().name = $('#eName').value; renderTabs(); draft(); };
+  ['Cat', 'Q', 'A'].forEach(k => ($('#f' + k).oninput = () => { R()[k.toLowerCase()] = $('#f' + k).value; renderTabs(); draft(); }));
+  $('#grid').addEventListener('input', e => { if (e.target.dataset.ci != null) { R().cats[+e.target.dataset.ci].name = e.target.value; draft(); } });
 
   let editing = null;
   $('#grid').addEventListener('click', e => {
     const cell = e.target.closest('.cell'); if (!cell) return;
-    const c = +cell.dataset.c, r = +cell.dataset.r, q = B.cats[c].clues[r];
+    const c = +cell.dataset.c, r = +cell.dataset.r, q = R().cats[c].clues[r];
     editing = q;
-    $('#dHead').textContent = B.cats[c].name + ' — ' + money(q.v);
+    $('#dHead').textContent = R().cats[c].name + ' — ' + money(q.v);
     $('#dQ').value = q.q; $('#dA').value = q.a; $('#dImg').value = q.img; $('#dV').value = q.v; $('#dDD').checked = q.dd;
     $('#dlg').showModal(); $('#dQ').focus();
   });
@@ -239,8 +347,8 @@
     renderGrid();
   };
 
-  $('#bNew').onclick = () => { if (confirm('Start a blank board? Unsaved changes will be lost.')) { B = blank(); loadEditor(); } };
-  $('#bSample').onclick = () => { if (confirm('Replace the current board with the sample?')) { B = SAMPLE(); loadEditor(); } };
+  $('#bNew').onclick = () => { if (confirm('Start a blank game? Unsaved changes will be lost.')) { B = blank(); loadEditor(); } };
+  $('#bSample').onclick = () => { if (confirm('Replace the current game with the sample?')) { B = SAMPLE(); loadEditor(); } };
   $('#bSave').onclick = () => {
     const lib = library(); const name = (B.title || 'Untitled').trim();
     lib[name] = B; localStorage.setItem(SAVE_KEY, JSON.stringify(lib)); refreshSaved(); $('#eSaved').value = name;
@@ -267,8 +375,10 @@
 
   /* ================= start / resume ================= */
   $('#bHost').onclick = () => {
-    const empty = B.cats.reduce((n, c) => n + c.clues.filter(q => !q.q.trim() || !q.a.trim()).length, 0);
-    if (empty && !confirm(empty + ' clue(s) are missing a clue or answer. Start anyway?')) return;
+    const empty = B.stages.reduce((n, s) => n + (s.cats || []).reduce((m, c) => m + c.clues.filter(q => !q.q.trim() || !q.a.trim()).length, 0), 0);
+    const warnings = empty ? [empty + ' clue(s) are missing a clue or answer.'] : [];
+    B.stages.forEach((s, i) => { if (s.type === 'final' && !s.q.trim()) warnings.push('Final Jeopardy (step ' + (i + 1) + ') has no clue, so it will be skipped.'); });
+    if (warnings.length && !confirm(warnings.join('\n') + '\nStart anyway?')) return;
     $('#eErr').textContent = '';
     session = null; connect();
   };
@@ -293,13 +403,16 @@
   /* ================= game ================= */
   const send = o => conn && conn.send(o);
 
+  const unused = s => s.cats.reduce((n, c) => n + c.vals.length, 0) - s.used.length;
+  const nextLabel = (s, prefix) => (s.stage.next ? prefix + esc(s.stage.next.name) + ' ▶' : 'Finish game 🏆');
+
   function controls(s) {
     const cur = s.cur, f = s.final;
     const B_ = (cls, h, label, extra) => `<button class="${cls}" data-h="${h}" ${extra || ''}>${label}</button>`;
     switch (s.phase) {
       case 'lobby': return B_('primary', 'start', 'Start game ▶', s.players.length ? '' : 'disabled') + (s.players.length ? '' : '<span class="muted">Waiting for at least one player…</span>');
       case 'board': return `<span class="muted">Click a square to pick a clue (DD = Daily Double, only you can see that).</span>` +
-        B_('ghost', 'final', 'Final Jeopardy ▶', s.hasFinal ? '' : 'disabled title="Add a Final Jeopardy clue in the editor"') + B_('ghost small', 'restart', 'Reset game');
+        B_(unused(s) ? 'ghost' : 'primary', 'advance', nextLabel(s, 'Next: ')) + B_('ghost small', 'restart', 'Reset game');
       case 'clue':
         if (cur.state === 'wager') return `<input id="hw" type="number" min="5" max="${cur.maxWager}" placeholder="Wager (max ${cur.maxWager})" style="width:12em">` +
           B_('primary', 'wager', 'Set wager for ' + esc(UI.name(s, s.control))) + B_('ghost', 'reveal', 'Skip clue');
@@ -317,7 +430,7 @@
             rv.correct === null ? `<span><button class="small good" data-h="finalJudge" data-pid="${p.id}" data-correct="1">✔</button> <button class="small bad" data-h="finalJudge" data-pid="${p.id}" data-correct="0">✘</button></span>` :
               (rv.correct ? '✔' : '✘');
           return `<div class="frow"><span><b>${esc(p.name)}</b> <span class="muted">${money(p.score)}</span><br><span class="muted">“${esc(f.answers[p.id] || '—')}”</span></span><span>wager ${money(f.wagers[p.id] || 0)}</span>${act}</div>`;
-        }).join('') + `</div>` + B_('primary', 'end', 'Finish game 🏆');
+        }).join('') + `</div>` + B_('primary', 'end', nextLabel(s, 'Continue to '));
       case 'over': return B_('primary', 'restart', 'Play again (reset scores)') + B_('ghost', 'editor', 'Back to editor');
     }
     return '';
@@ -386,7 +499,8 @@
     else if (h === 'kick') { if (confirm('Remove ' + UI.name(S, pid) + ' from the game?')) send({ t: 'kick', pid }); }
     else if (h === 'restart') { if (confirm('Reset all scores and clues?')) send({ t: 'restart' }); }
     else if (h === 'wager') { const n = parseInt(($('#hw') || {}).value, 10); if (!isNaN(n)) send({ t: 'wager', amount: n }); }
-    else if (h === 'final') { send({ t: 'final' }); }
+    else if (h === 'advance') { if (!unused(S) || confirm(unused(S) + ' clue(s) on this board are still unused. Move on anyway?')) send({ t: 'advance' }); }
+    else if (h === 'end') { if (S.players.every(p => S.final.revealed[p.id] && S.final.revealed[p.id].correct !== null) || confirm('Not everyone has been judged. Move on anyway?')) send({ t: 'end' }); }
     else send({ t: h, pid, correct: b.dataset.correct === '1' });
   });
   addEventListener('keydown', e => {

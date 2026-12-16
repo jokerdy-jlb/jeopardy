@@ -155,7 +155,7 @@
         </div>`;
       }
       case 'board':
-        return UI.board(s, opts.pick);
+        return (s.stage.boards > 1 ? `<h2 class="logo center">${esc(s.stage.name)}</h2>` : '') + UI.board(s, opts.pick);
       case 'clue': {
         const cat = s.cats[cur.c].name, name = cur.buzzer ? esc(UI.name(s, cur.buzzer)) : '';
         let h = '<div class="clue">';

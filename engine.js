@@ -20,9 +20,10 @@ function newCode() {
   return c;
 }
 
-function cleanBoard(b) {
-  if (!b || !Array.isArray(b.cats)) throw new Error('Board has no categories');
-  let cats = b.cats.slice(0, 6).map(c => ({
+const BOARD_NAMES = ['Jeopardy!', 'Double Jeopardy!', 'Triple Jeopardy!'];
+
+function cleanCats(list, where) {
+  let cats = (Array.isArray(list) ? list : []).slice(0, 6).map(c => ({
     name: str(c.name, 40),
     clues: (Array.isArray(c.clues) ? c.clues : []).slice(0, 5).map(q => ({
       v: clamp(Math.round(+q.v || 0), 0, 100000),
@@ -32,10 +33,30 @@ function cleanBoard(b) {
     })),
   }));
   const rows = Math.min(...cats.map(c => c.clues.length));
-  if (!cats.length || !rows) throw new Error('Board needs at least one category and one clue');
-  cats = cats.map(c => ({ ...c, clues: c.clues.slice(0, rows) }));
-  const f = b.final || {};
-  return { title: str(b.title, 60) || 'Jeopardy!', cats, final: { cat: str(f.cat, 40), q: str(f.q, 600), a: str(f.a, 300) } };
+  if (!cats.length || !rows) throw new Error(where + ' needs at least one category and one clue');
+  return cats.map(c => ({ ...c, clues: c.clues.slice(0, rows) }));
+}
+
+// Older saves: one board with a separate "final", or boards that each had an "after"
+function toStages(b) {
+  if (!b) return [];
+  if (Array.isArray(b.stages)) return b.stages;
+  const rounds = Array.isArray(b.rounds) ? b.rounds : Array.isArray(b.cats) ? [{ cats: b.cats, after: { ...b.final, type: 'final' } }] : [];
+  return rounds.flatMap(r => [{ ...r, type: 'board' }, ...(r.after && r.after.type === 'final' ? [r.after] : [])]);
+}
+
+// A game is a list of stages played in order: any mix of boards and minigames.
+function cleanBoard(b) {
+  let boards = 0;
+  const stages = toStages(b).map(s => {
+    if (s && s.type === 'final') {
+      return str(s.q, 600).trim() ? { type: 'final', cat: str(s.cat, 40), q: str(s.q, 600), a: str(s.a, 300) } : null; // no clue: skip it
+    }
+    const n = boards++;
+    return { type: 'board', name: str(s && s.name, 40) || BOARD_NAMES[n] || 'Round ' + (n + 1), cats: cleanCats(s && s.cats, 'Board ' + (n + 1)) };
+  }).filter(Boolean);
+  if (!stages.length) throw new Error('This game has nothing to play yet');
+  return { title: str(b.title, 60) || 'Jeopardy!', stages };
 }
 
 const DEFAULT_SETTINGS = { buzzSecs: 10, answerSecs: 8, autoOpen: false, hideClue: false, theme: '#1c2fc4' };
@@ -56,24 +77,32 @@ function cleanSettings(s, prev) {
 }
 
 /* ---------- state views ---------- */
-const maxClue = r => Math.max(0, ...r.board.cats.flatMap(c => c.clues.map(q => q.v)));
+const stageOf = r => r.board.stages[r.stage];
+const boardOf = r => (stageOf(r).type === 'board' ? stageOf(r) : { cats: [] });
+const stageInfo = s => ({ type: s.type, name: s.type === 'board' ? s.name : MINIGAMES[s.type].name });
+const maxClue = r => Math.max(0, ...boardOf(r).cats.flatMap(c => c.clues.map(q => q.v)));
 const ddMax = (r, pid) => Math.max(5, (r.players.get(pid) || { score: 0 }).score, maxClue(r));
 const finalMax = (r, pid) => Math.max(0, (r.players.get(pid) || { score: 0 }).score);
 
 function view(room, role, pid) {
   const host = role === 'host';
+  const stages = room.board.stages, board = boardOf(room), next = stages[room.stage + 1];
   const v = {
     now: Date.now(), code: room.code, title: room.board.title, phase: room.phase, role, you: pid || null,
     hostOnline: [...room.conns].some(c => c.role === 'host'),
     settings: room.settings,
-    cats: room.board.cats.map(c => ({ name: c.name, vals: c.clues.map(q => q.v) })),
+    stage: {
+      ...stageInfo(stageOf(room)), index: room.stage, count: stages.length,
+      boards: stages.filter(x => x.type === 'board').length, next: next ? stageInfo(next) : null,
+    },
+    cats: board.cats.map(c => ({ name: c.name, vals: c.clues.map(q => q.v) })),
     used: [...room.used],
     control: room.control,
     players: [...room.players.values()].map(p => ({ id: p.id, name: p.name, score: p.score, connected: !!p.conn })),
-    cur: null, final: null, hasFinal: !!room.board.final.q,
+    cur: null, final: null,
   };
   if (opts.extendView) opts.extendView(v, host);
-  if (host) v.ddKeys = room.board.cats.flatMap((c, ci) => c.clues.map((q, ri) => (q.dd ? ci + ',' + ri : null))).filter(Boolean);
+  if (host) v.ddKeys = board.cats.flatMap((c, ci) => c.clues.map((q, ri) => (q.dd ? ci + ',' + ri : null))).filter(Boolean);
   const cur = room.cur;
   if (cur) {
     const buzzHidden = !!room.settings.hideClue && cur.state === 'buzzed' && !cur.dd;
@@ -91,9 +120,9 @@ function view(room, role, pid) {
     const showQ = room.phase !== 'final_wager';
     const revealPhase = room.phase === 'final_reveal' || room.phase === 'over';
     v.final = {
-      cat: room.board.final.cat,
-      q: showQ ? room.board.final.q : '',
-      a: host || revealPhase ? room.board.final.a : undefined,
+      cat: stageOf(room).cat,
+      q: showQ ? stageOf(room).q : '',
+      a: host || revealPhase ? stageOf(room).a : undefined,
       wagered: Object.keys(f.wagers), answered: Object.keys(f.answers),
       revealed: f.revealed,
       myMax: pid ? finalMax(room, pid) : 0,
@@ -144,18 +173,45 @@ function doBuzz(room, pid) {
   startClock(cur, room.settings.answerSecs);
 }
 
+/* ---------- moving through the game ---------- */
+// Every kind of minigame. A new one goes here: start() sets room.phase,
+// and it calls nextStage() when it is over.
+const MINIGAMES = {
+  final: {
+    name: 'Final Jeopardy',
+    start(room) {
+      room.phase = 'final_wager';
+      room.final = { wagers: {}, answers: {}, revealed: {} };
+      for (const p of room.players.values()) if (p.score <= 0) room.final.wagers[p.id] = 0;
+    },
+  },
+};
+function enterStage(room) {
+  room.cur = null; room.final = null; room.used.clear();
+  const stage = stageOf(room);
+  if (stage.type === 'board') room.phase = 'board'; else MINIGAMES[stage.type].start(room);
+}
+function nextStage(room) {
+  if (room.stage + 1 >= room.board.stages.length) { room.cur = null; room.final = null; room.phase = 'over'; return; }
+  room.stage++;
+  enterStage(room);
+  // As on the show, whoever is furthest behind picks first on a new board
+  const ps = [...room.players.values()].filter(p => p.conn);
+  if (room.phase === 'board' && ps.length) room.control = ps.reduce((low, p) => (p.score < low.score ? p : low)).id;
+}
+
 function hostMsg(room, m) {
   const cur = room.cur;
   if (opts.onHostMessage && opts.onHostMessage(m)) return;
   switch (m.t) {
     case 'start':
       if (room.phase !== 'lobby') return;
-      room.phase = 'board';
+      enterStage(room);
       if (!room.control) { const ps = [...room.players.values()]; if (ps.length) room.control = ps[Math.floor(Math.random() * ps.length)].id; }
       break;
     case 'pick': {
       if (room.phase !== 'board') return;
-      const c = +m.c, r = +m.r, q = room.board.cats[c] && room.board.cats[c].clues[r];
+      const c = +m.c, r = +m.r, cat = boardOf(room).cats[c], q = cat && cat.clues[r];
       if (!q || room.used.has(c + ',' + r)) return;
       room.cur = { c, r, v: q.v, q: q.q, a: q.a, img: q.img, dd: q.dd, state: q.dd ? 'wager' : 'reading', buzzer: null, tried: [], deadline: 0, wager: 0, result: null, lastWrong: null };
       if (q.dd && !room.control) { const ps = [...room.players.values()]; if (ps.length) room.control = ps[0].id; }
@@ -202,11 +258,9 @@ function hostMsg(room, m) {
     case 'settings':
       room.settings = cleanSettings(m, room.settings);
       break;
-    case 'final':
-      if (room.phase !== 'board' || !room.board.final.q) return;
-      room.phase = 'final_wager';
-      room.final = { wagers: {}, answers: {}, revealed: {} };
-      for (const p of room.players.values()) if (p.score <= 0) room.final.wagers[p.id] = 0;
+    case 'advance':
+      if (room.phase !== 'board') return;
+      nextStage(room);
       break;
     case 'finalClue':
       if (room.phase !== 'final_wager') return;
@@ -227,10 +281,10 @@ function hostMsg(room, m) {
       p.score += m.correct ? rv.wager : -rv.wager;
       break;
     }
-    case 'end': if (room.phase.startsWith('final')) room.phase = 'over'; break;
+    case 'end': if (room.phase.startsWith('final')) nextStage(room); break;
     case 'restart': {
       clearTimeout(room.timer);
-      room.used.clear(); room.cur = null; room.final = null; room.phase = 'lobby';
+      room.used.clear(); room.cur = null; room.final = null; room.phase = 'lobby'; room.stage = 0;
       for (const p of room.players.values()) p.score = 0;
       break;
     }
@@ -277,7 +331,7 @@ function onMessage(conn, m) {
       try { board = cleanBoard(m.board); } catch (e) { return conn.send({ t: 'err', m: e.message }); }
       const room = {
         code: newCode(), hostToken: rid(), board, settings: cleanSettings(m.settings, DEFAULT_SETTINGS),
-        players: new Map(), used: new Set(), phase: 'lobby', control: null, cur: null, final: null,
+        players: new Map(), used: new Set(), stage: 0, phase: 'lobby', control: null, cur: null, final: null,
         conns: new Set(), timer: null, lastActive: Date.now(),
       };
       rooms.set(room.code, room);
@@ -355,6 +409,11 @@ function snapshot(code) {
 function restore(data) {
   if (!data || !data.code || rooms.has(data.code)) return;
   const room = { ...data, used: new Set(data.used), players: new Map(data.players.map(p => [p.id, { ...p, conn: null }])), conns: new Set(), timer: null };
+  if (!room.board.stages) { // saved by an older version
+    room.board = cleanBoard(room.board);
+    room.stage = String(room.phase).startsWith('final') ? Math.min(1, room.board.stages.length - 1) : 0;
+  }
+  room.stage = room.stage || 0;
   rooms.set(room.code, room);
   const cur = room.cur;
   if (cur && cur.state === 'open' && cur.deadline) {

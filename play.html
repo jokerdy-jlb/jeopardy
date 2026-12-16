@@ -79,7 +79,7 @@
     switch (s.phase) {
       case 'lobby': return `<div class="msg">You're in, <b>${esc(me.name)}</b>!<br><span class="muted">Waiting for the host to start…</span></div>`;
       case 'board':
-        return `<div class="msg">${s.control === me.id ? '<b style="color:var(--gold)">★ You have control!</b><br>Tell the host which clue you want.' : (s.control ? `<b>${esc(UI.name(s, s.control))}</b> has control.` : 'Waiting for the host to pick a clue…')}</div>`;
+        return `<div class="msg">${s.stage.boards > 1 ? `<div class="logo">${esc(s.stage.name)}</div><br>` : ''}${s.control === me.id ? '<b style="color:var(--gold)">★ You have control!</b><br>Tell the host which clue you want.' : (s.control ? `<b>${esc(UI.name(s, s.control))}</b> has control.` : 'Waiting for the host to pick a clue…')}</div>`;
       case 'clue': {
         const cat = s.cats[cur.c].name;
         if (cur.state === 'wager') {
