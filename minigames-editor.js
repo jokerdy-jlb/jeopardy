@@ -224,6 +224,105 @@
     },
   };
 
+  /* ---------------- Steal Wheel ---------------- */
+  const EFFECTS = [['gain', 'Gain points'], ['lose', 'Lose points'], ['steal', 'Steal from someone'], ['swap', 'Swap scores with someone'], ['double', 'Double your score'], ['half', 'Halve your score'], ['nothing', 'Nothing']];
+  const usesAmount = e => e === 'gain' || e === 'lose' || e === 'steal';
+  const seg = (effect, amount = 200) => ({ effect, amount, label: '' });
+  const wheel = {
+    name: 'Steal Wheel',
+    blank: () => ({ type: 'wheel', who: 'all', segments: [seg('double'), seg('steal', 500), seg('gain', 300), seg('swap'), seg('lose', 200), seg('steal', 200), seg('nothing'), seg('gain', 1000)] }),
+    fix: s => ({ type: 'wheel', who: s.who === 'last' ? 'last' : 'all', segments: (s.segments || []).map(g => ({ effect: str(g.effect), amount: num(g.amount, 200), label: str(g.label) })) }),
+    render: s => `<div class="grid2">${field('Who spins', select('data-f="who"', s.who, [['all', 'Everyone, last place first'], ['last', 'Only last place']]), 2)}</div>
+      <p class="muted">Each slice of the wheel. Leave the label empty to name it automatically.</p>
+      ${s.segments.map((g, i) => `<div class="row ans-row">${select(`data-f="effect" data-i="${i}" data-redraw aria-label="Effect"`, g.effect, EFFECTS)}
+        ${usesAmount(g.effect) ? number(`data-f="amount" data-i="${i}" aria-label="Points"`, g.amount, 0, 1000000) : ''}
+        ${text(`class="grow" data-f="label" data-i="${i}" placeholder="Label (optional)"`, g.label, 24)}${x('delSeg', `data-i="${i}"`, 'Remove slice')}</div>`).join('')}
+      <button type="button" class="ghost small" data-act="addSeg" style="margin-top:8px" ${s.segments.length >= 12 ? 'disabled' : ''}>＋ Add slice</button>`,
+    input(s, el) {
+      const f = el.dataset.f, i = el.dataset.i;
+      if (i === undefined) s[f] = el.value;
+      else s.segments[i][f] = f === 'amount' ? num(el.value, 0) : el.value;
+    },
+    click(s, el) {
+      if (el.dataset.act === 'addSeg') s.segments.push(seg('gain'));
+      if (el.dataset.act === 'delSeg') s.segments.splice(+el.dataset.i, 1);
+    },
+    problems: (s, where) => ({ warn: s.segments.length < 2 ? [where + ' needs at least two slices, so it will be skipped.'] : [], block: [] }),
+  };
+
+  /* ---------------- Bluff ---------------- */
+  const blankQ = () => ({ q: '', a: '' });
+  const bluff = {
+    name: 'Bluff',
+    blank: () => ({ type: 'bluff', truthPoints: 500, foolPoints: 250, writeSecs: 60, voteSecs: 30, questions: [blankQ()] }),
+    fix: s => ({
+      type: 'bluff', truthPoints: num(s.truthPoints, 500), foolPoints: num(s.foolPoints, 250), writeSecs: num(s.writeSecs, 60), voteSecs: num(s.voteSecs, 30),
+      questions: (s.questions && s.questions.length ? s.questions : [blankQ()]).map(q => ({ q: str(q.q), a: str(q.a) })),
+    }),
+    render: s => `<div class="grid2">
+        ${field('Points for finding the truth', number('data-f="truthPoints"', s.truthPoints, 0, 100000))}
+        ${field('Points per player you fool', number('data-f="foolPoints"', s.foolPoints, 0, 100000))}
+        ${field('Seconds to write (0 = no limit)', number('data-f="writeSecs"', s.writeSecs, 0, 600))}
+        ${field('Seconds to vote (0 = no limit)', number('data-f="voteSecs"', s.voteSecs, 0, 600))}
+      </div>
+      <p class="muted">Strange but true works best: players make up fake answers, then everyone hunts for the real one.</p>
+      ${s.questions.map((q, i) => `<div class="row ans-row">${text(`class="grow" data-f="q" data-i="${i}" placeholder="Question ${i + 1}"`, q.q, 300)}${text(`data-f="a" data-i="${i}" placeholder="True answer" style="width:14em"`, q.a, 80)}${s.questions.length > 1 ? x('delBq', `data-i="${i}"`, 'Remove question') : ''}</div>`).join('')}
+      <button type="button" class="ghost small" data-act="addBq" style="margin-top:8px">＋ Add question</button>`,
+    input(s, el) {
+      const f = el.dataset.f, i = el.dataset.i;
+      if (i === undefined) s[f] = num(el.value, 0);
+      else s.questions[i][f] = el.value;
+    },
+    click(s, el) {
+      if (el.dataset.act === 'addBq' && s.questions.length < 30) s.questions.push(blankQ());
+      if (el.dataset.act === 'delBq') s.questions.splice(+el.dataset.i, 1);
+    },
+    problems(s, where) {
+      const good = s.questions.filter(q => q.q.trim() && q.a.trim()).length, half = s.questions.filter(q => !q.q.trim() !== !q.a.trim()).length;
+      return { block: [], warn: !good ? [where + ' has no complete questions, so it will be skipped.'] : half ? [where + ': ' + half + ' question(s) missing a question or answer will be skipped.'] : [] };
+    },
+  };
+
+  /* ---------------- Timeline ---------------- */
+  const blankItem = () => ({ text: '', detail: '' });
+  const blankLine = () => ({ title: '', items: [blankItem(), blankItem(), blankItem(), blankItem()] });
+  const timeline = {
+    name: 'Timeline',
+    blank: () => ({ type: 'timeline', per: 200, bonus: 200, seconds: 60, puzzles: [blankLine()] }),
+    fix: s => ({
+      type: 'timeline', per: num(s.per, 200), bonus: num(s.bonus, 200), seconds: num(s.seconds, 60),
+      puzzles: (s.puzzles && s.puzzles.length ? s.puzzles : [blankLine()]).map(p => ({ title: str(p.title), items: (p.items || []).map(o => ({ text: str(o.text), detail: str(o.detail) })) })),
+    }),
+    render: s => `<div class="grid2">
+        ${field('Points per correct place', number('data-f="per"', s.per, 0, 100000))}
+        ${field('Bonus for all correct', number('data-f="bonus"', s.bonus, 0, 100000))}
+        ${field('Seconds to arrange (0 = no limit)', number('data-f="seconds"', s.seconds, 0, 600))}
+      </div>
+      <p class="muted">Type the items in the correct order, first to last. Players see them shuffled. The detail (a year, a number) is shown at the reveal.</p>
+      ${s.puzzles.map((p, i) => `<div class="item">
+        <div class="row" style="flex-wrap:nowrap">${text(`class="grow" data-f="title" data-i="${i}" placeholder="Instruction, such as: Oldest to newest"`, p.title, 200)}${s.puzzles.length > 1 ? x('delLine', `data-i="${i}"`, 'Remove timeline') : ''}</div>
+        ${p.items.map((o, j) => `<div class="row ans-row"><span class="muted">${j + 1}.</span>${text(`class="grow" data-f="text" data-i="${i}" data-j="${j}" placeholder="Item"`, o.text, 80)}${text(`data-f="detail" data-i="${i}" data-j="${j}" placeholder="Detail" style="width:8em"`, o.detail, 40)}${x('delItem', `data-i="${i}" data-j="${j}"`, 'Remove item')}</div>`).join('')}
+        <button type="button" class="ghost small" data-act="addItem" data-i="${i}" ${p.items.length >= 8 ? 'disabled' : ''}>＋ Add item</button></div>`).join('')}
+      <button type="button" class="ghost small" data-act="addLine">＋ Add timeline</button>`,
+    input(s, el) {
+      const f = el.dataset.f, i = el.dataset.i, j = el.dataset.j;
+      if (i === undefined) s[f] = num(el.value, 0);
+      else if (j === undefined) s.puzzles[i].title = el.value;
+      else s.puzzles[i].items[j][f] = el.value;
+    },
+    click(s, el) {
+      const { act, i, j } = el.dataset;
+      if (act === 'addLine' && s.puzzles.length < 20) s.puzzles.push(blankLine());
+      if (act === 'delLine') s.puzzles.splice(+i, 1);
+      if (act === 'addItem') s.puzzles[i].items.push(blankItem());
+      if (act === 'delItem') s.puzzles[i].items.splice(+j, 1);
+    },
+    problems(s, where) {
+      const good = s.puzzles.filter(p => p.items.filter(o => o.text.trim()).length > 1).length;
+      return { block: [], warn: !good ? [where + ' needs a timeline with at least two items, so it will be skipped.'] : good < s.puzzles.length ? [where + ': timelines with fewer than two items will be skipped.'] : [] };
+    },
+  };
+
   window.shrinkImage = shrink;
-  window.MiniEditors = { final, song, money, blank };
+  window.MiniEditors = { final, song, money, blank, wheel, bluff, timeline };
 })();

@@ -397,6 +397,254 @@ return function createMinigames({ clamp, str, push, nextStage, addScore }) {
     },
   };
 
-  return { song, money, blank };
+  /* ---------------- shared by the party games ---------------- */
+  const everyoneIn = (room, have) => { const here = connected(room); return here.length > 0 && here.every(p => have[p.id] !== undefined); };
+  const shuffle = list => { for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [list[i], list[j]] = [list[j], list[i]]; } return list; };
+  // Count down to fn, or wait for the host when secs is 0
+  function countdown(room, secs, fn) {
+    const m = room.mini;
+    clearTimeout(room.timer);
+    m.total = secs * 1000; m.deadline = secs ? Date.now() + m.total : 0;
+    if (secs) after(room, m.total, fn);
+  }
+  const stopClock = room => { clearTimeout(room.timer); room.mini.deadline = 0; };
+
+  /* ---------------- Steal Wheel ---------------- */
+  const EFFECTS = ['gain', 'lose', 'double', 'half', 'steal', 'swap', 'nothing'];
+  const SPIN_MS = 4500;
+  const effectLabel = (e, n) => ({ gain: '+$' + n, lose: '-$' + n, double: 'Double', half: 'Halve', steal: 'Steal $' + n, swap: 'Swap', nothing: 'Nothing' })[e];
+
+  function settle(room, targetId) { // apply what the wheel landed on
+    const m = room.mini, seg = stageOf(room).segments[m.pick], me = room.players.get(m.spinner), other = room.players.get(targetId);
+    let text = seg.label;
+    if (me) {
+      if (seg.effect === 'gain') addScore(room, me, seg.amount);
+      else if (seg.effect === 'lose') addScore(room, me, -seg.amount);
+      else if (seg.effect === 'double') { if (me.score > 0) addScore(room, me, me.score); }
+      else if (seg.effect === 'half') { if (me.score > 0) addScore(room, me, -Math.floor(me.score / 2)); }
+      else if (seg.effect === 'steal' && other) { const taken = -addScore(room, other, -seg.amount); addScore(room, me, taken); text = 'Stole $' + taken + ' from ' + other.name; }
+      else if (seg.effect === 'swap' && other) { const mine = me.score, theirs = other.score; addScore(room, me, theirs - mine); addScore(room, other, mine - theirs); text = 'Swapped scores with ' + other.name; }
+      else if (seg.effect === 'steal' || seg.effect === 'swap') text = 'Nobody to pick on!';
+    }
+    m.state = 'done'; m.result = text;
+  }
+  function landed(room) {
+    const m = room.mini, seg = stageOf(room).segments[m.pick];
+    const others = [...room.players.keys()].filter(id => id !== m.spinner);
+    if ((seg.effect === 'steal' || seg.effect === 'swap') && others.length) m.state = 'choose';
+    else settle(room);
+  }
+  function spin(room) {
+    const m = room.mini;
+    if (m.state !== 'ready') return;
+    m.state = 'spinning'; m.pick = Math.floor(Math.random() * stageOf(room).segments.length); m.spinStart = Date.now();
+    after(room, SPIN_MS, () => landed(room));
+  }
+  function nextSpinner(room) {
+    const m = room.mini;
+    stopClock(room);
+    m.turn++;
+    while (m.turn < m.order.length && !room.players.has(m.order[m.turn])) m.turn++;
+    if (m.turn >= m.order.length) return nextStage(room);
+    Object.assign(m, { state: 'ready', spinner: m.order[m.turn], pick: -1, result: '' });
+  }
+  const wheel = {
+    name: 'Steal Wheel',
+    clean(s) {
+      const segments = (Array.isArray(s.segments) ? s.segments : []).slice(0, 12).filter(g => EFFECTS.includes(g.effect)).map(g => {
+        const amount = int(g.amount, 0, 1000000, 200);
+        return { effect: g.effect, amount, label: str(g.label, 24).trim() || effectLabel(g.effect, amount) };
+      });
+      return segments.length > 1 ? { type: 'wheel', who: s.who === 'last' ? 'last' : 'all', segments } : null;
+    },
+    start(room) {
+      const ranked = connected(room).sort((a, b) => a.score - b.score); // furthest behind spins first
+      const order = (stageOf(room).who === 'last' ? ranked.slice(0, 1) : ranked).map(p => p.id);
+      room.phase = 'wheel';
+      room.mini = { state: order.length ? 'ready' : 'done', order, turn: 0, spinner: order[0] || null, pick: -1, spinStart: 0, result: order.length ? '' : 'Nobody to spin' };
+    },
+    host(room, msg) {
+      const m = room.mini;
+      if (msg.t === 'wheel:spin') spin(room);
+      else if (msg.t === 'wheel:target' && m.state === 'choose' && room.players.has(msg.pid) && msg.pid !== m.spinner) settle(room, msg.pid);
+      else if (msg.t === 'wheel:next' && (m.state === 'done' || m.state === 'ready')) nextSpinner(room);
+    },
+    player(room, pid, msg) {
+      const m = room.mini;
+      if (pid !== m.spinner) return;
+      if (msg.t === 'wheel:spin') spin(room);
+      else if (msg.t === 'wheel:target' && m.state === 'choose' && room.players.has(msg.pid) && msg.pid !== pid) settle(room, msg.pid);
+    },
+    view(room, v) {
+      const m = room.mini;
+      v.wheel = {
+        state: m.state, segments: stageOf(room).segments, spinner: m.spinner, turn: m.turn, turns: m.order.length,
+        pick: m.state === 'ready' ? -1 : m.pick, spinStart: m.spinStart, spinMs: SPIN_MS, result: m.state === 'done' ? m.result : '',
+      };
+    },
+    restore(room) { const m = room.mini; if (m.state === 'spinning') after(room, Math.max(0, m.spinStart + SPIN_MS - Date.now()), () => landed(room)); },
+    kicked(room, pid) { if (room.mini.spinner === pid) nextSpinner(room); },
+  };
+
+  /* ---------------- Bluff ---------------- */
+  const freshBluff = () => ({ state: 'write', fakes: {}, votes: {}, options: [], shown: 0, truthful: {}, deadline: 0, total: 0 });
+  function openWriting(room) {
+    countdown(room, stageOf(room).writeSecs, () => openVoting(room));
+  }
+  function openVoting(room) {
+    const m = room.mini, item = stageOf(room).questions[m.i];
+    if (m.state !== 'write') return;
+    // the same fake from two players becomes one option that pays them both
+    const byText = new Map();
+    for (const [pid, text] of Object.entries(m.fakes)) {
+      const k = norm(text) || text;
+      if (!byText.has(k)) byText.set(k, { text, authors: [], truth: false });
+      byText.get(k).authors.push(pid);
+    }
+    m.options = shuffle([...byText.values(), { text: item.a, authors: [], truth: true }]).map((o, id) => ({ ...o, id }));
+    m.state = 'vote';
+    countdown(room, stageOf(room).voteSecs, () => openReveal(room));
+  }
+  function openReveal(room) {
+    const m = room.mini;
+    if (m.state !== 'vote') return;
+    stopClock(room);
+    m.state = 'reveal'; m.shown = 0;
+  }
+  const votersOf = (m, id) => Object.keys(m.votes).filter(pid => m.votes[pid] === id);
+  const revealOrder = m => [...m.options].sort((a, b) => a.truth - b.truth || votersOf(m, a.id).length - votersOf(m, b.id).length); // the truth comes last
+  const bluff = {
+    name: 'Bluff',
+    clean(s) {
+      const questions = (Array.isArray(s.questions) ? s.questions : []).slice(0, 30).map(q => ({ q: str(q.q, 300).trim(), a: str(q.a, 80).trim() })).filter(q => q.q && q.a);
+      return questions.length ? {
+        type: 'bluff', questions, truthPoints: int(s.truthPoints, 0, 100000, 500), foolPoints: int(s.foolPoints, 0, 100000, 250),
+        writeSecs: int(s.writeSecs, 0, 600, 60), voteSecs: int(s.voteSecs, 0, 600, 30),
+      } : null;
+    },
+    start(room) { room.phase = 'bluff'; room.mini = { i: 0, ...freshBluff() }; openWriting(room); },
+    host(room, msg) {
+      const m = room.mini, stage = stageOf(room);
+      if (msg.t === 'bluff:vote-now') openVoting(room);
+      else if (msg.t === 'bluff:close') openReveal(room);
+      else if (msg.t === 'bluff:reveal' && m.state === 'reveal' && m.shown < m.options.length) {
+        const o = revealOrder(m)[m.shown++];
+        for (const pid of votersOf(m, o.id)) {
+          if (o.truth) addScore(room, room.players.get(pid), stage.truthPoints);
+          else for (const author of o.authors) addScore(room, room.players.get(author), stage.foolPoints);
+        }
+      } else if (msg.t === 'bluff:next' && m.state === 'reveal' && m.shown >= m.options.length) {
+        if (m.i + 1 < stage.questions.length) { Object.assign(m, freshBluff(), { i: m.i + 1 }); openWriting(room); }
+        else nextStage(room);
+      }
+    },
+    player(room, pid, msg) {
+      const m = room.mini, item = stageOf(room).questions[m.i];
+      if (msg.t === 'bluff:write' && m.state === 'write') {
+        const text = str(msg.text, 80).trim();
+        if (!text) return;
+        if (norm(text) === norm(item.a)) { m.truthful[pid] = (m.truthful[pid] || 0) + 1; return; }
+        delete m.truthful[pid];
+        m.fakes[pid] = text;
+        if (everyoneIn(room, m.fakes)) openVoting(room);
+      } else if (msg.t === 'bluff:pick' && m.state === 'vote') {
+        const o = m.options[+msg.id];
+        if (!o || o.authors.includes(pid)) return;
+        m.votes[pid] = o.id;
+        if (everyoneIn(room, m.votes)) openReveal(room);
+      }
+    },
+    view(room, v, role, pid) {
+      const m = room.mini, stage = stageOf(room), item = stage.questions[m.i], host = role === 'host';
+      const b = v.bluff = {
+        state: m.state, index: m.i, count: stage.questions.length, q: item.q, truthPoints: stage.truthPoints, foolPoints: stage.foolPoints,
+        deadline: m.deadline, total: m.total, submitted: Object.keys(m.fakes), voted: Object.keys(m.votes),
+        mine: pid ? m.fakes[pid] || '' : '', tooTrue: !!(pid && m.truthful[pid]), myVote: pid && m.votes[pid] !== undefined ? m.votes[pid] : null,
+      };
+      if (m.state === 'vote') b.options = m.options.map(o => ({ id: o.id, text: o.text, own: !!pid && o.authors.includes(pid) }));
+      if (m.state === 'reveal') {
+        b.left = m.options.length - m.shown;
+        b.shown = revealOrder(m).slice(0, m.shown).map(o => ({ text: o.text, truth: o.truth, authors: o.authors, voters: votersOf(m, o.id) }));
+      }
+      if (host) { b.answer = item.a; b.fakes = m.fakes; }
+    },
+    restore(room) {
+      const m = room.mini;
+      if (m.deadline) after(room, Math.max(0, m.deadline - Date.now()), () => (m.state === 'write' ? openVoting(room) : openReveal(room)));
+    },
+  };
+
+  /* ---------------- Timeline ---------------- */
+  function freshOrder(puzzle) {
+    const items = shuffle(puzzle.items.map((x, i) => i));
+    if (items.length > 1 && items.every((x, i) => x === i)) items.reverse(); // never start already solved
+    return { state: 'order', mix: items, answers: {}, shown: 0, earned: {}, deadline: 0, total: 0 };
+  }
+  function lockOrders(room) {
+    const m = room.mini;
+    if (m.state !== 'order') return;
+    stopClock(room);
+    m.state = 'reveal'; m.shown = 0;
+  }
+  // ids are positions in the shuffled list, so they give nothing away
+  const rightId = (m, place) => m.mix.indexOf(place);
+  const placedRight = (m, place) => Object.keys(m.answers).filter(pid => m.answers[pid][place] === rightId(m, place));
+  const timeline = {
+    name: 'Timeline',
+    clean(s) {
+      const puzzles = (Array.isArray(s.puzzles) ? s.puzzles : []).slice(0, 20).map(p => ({
+        title: str(p.title, 200).trim() || 'Put these in order',
+        items: (Array.isArray(p.items) ? p.items : []).slice(0, 8).map(x => ({ text: str(x.text, 80).trim(), detail: str(x.detail, 40).trim() })).filter(x => x.text),
+      })).filter(p => p.items.length > 1);
+      return puzzles.length ? { type: 'timeline', puzzles, per: int(s.per, 0, 100000, 200), bonus: int(s.bonus, 0, 100000, 200), seconds: int(s.seconds, 0, 600, 60) } : null;
+    },
+    start(room) {
+      const stage = stageOf(room);
+      room.phase = 'timeline';
+      room.mini = { i: 0, ...freshOrder(stage.puzzles[0]) };
+      countdown(room, stage.seconds, () => lockOrders(room));
+    },
+    host(room, msg) {
+      const m = room.mini, stage = stageOf(room), puzzle = stage.puzzles[m.i];
+      if (msg.t === 'timeline:lock') lockOrders(room);
+      else if (msg.t === 'timeline:reveal' && m.state === 'reveal' && m.shown < puzzle.items.length) {
+        const place = m.shown++;
+        const award = (pid, n) => { m.earned[pid] = (m.earned[pid] || 0) + addScore(room, room.players.get(pid), n); };
+        placedRight(m, place).forEach(pid => award(pid, stage.per));
+        if (m.shown === puzzle.items.length) {
+          Object.keys(m.answers).filter(pid => puzzle.items.every((x, i) => m.answers[pid][i] === rightId(m, i))).forEach(pid => award(pid, stage.bonus));
+        }
+      } else if (msg.t === 'timeline:next' && m.state === 'reveal' && m.shown >= puzzle.items.length) {
+        if (m.i + 1 < stage.puzzles.length) {
+          Object.assign(m, freshOrder(stage.puzzles[m.i + 1]), { i: m.i + 1 });
+          countdown(room, stage.seconds, () => lockOrders(room));
+        } else nextStage(room);
+      }
+    },
+    player(room, pid, msg) {
+      const m = room.mini, n = m.mix.length;
+      if (msg.t !== 'timeline:order' || m.state !== 'order' || !Array.isArray(msg.order)) return;
+      const order = msg.order.map(Number);
+      if (order.length !== n || new Set(order).size !== n || !order.every(x => Number.isInteger(x) && x >= 0 && x < n)) return;
+      m.answers[pid] = order;
+      if (everyoneIn(room, m.answers)) lockOrders(room);
+    },
+    view(room, v, role, pid) {
+      const m = room.mini, stage = stageOf(room), puzzle = stage.puzzles[m.i], host = role === 'host';
+      v.timeline = {
+        state: m.state, index: m.i, count: stage.puzzles.length, title: puzzle.title, per: stage.per, bonus: stage.bonus,
+        deadline: m.deadline, total: m.total, submitted: Object.keys(m.answers),
+        items: m.mix.map((original, id) => ({ id, text: puzzle.items[original].text })),
+        mine: pid ? m.answers[pid] || null : null,
+        places: puzzle.items.length,
+        shown: m.state === 'reveal' ? puzzle.items.slice(0, m.shown).map((x, i) => ({ text: x.text, detail: x.detail, right: placedRight(m, i) })) : [],
+        earned: m.earned,
+      };
+      if (host) v.timeline.solution = puzzle.items;
+    },
+    restore(room) { const m = room.mini; if (m.state === 'order' && m.deadline) after(room, Math.max(0, m.deadline - Date.now()), () => lockOrders(room)); },
+  };
+
+  return { song, money, blank, wheel, bluff, timeline };
 };
 });

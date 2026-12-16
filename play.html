@@ -137,6 +137,7 @@
       case 'blank':
         return UI.mini[s.phase].player(s, me);
       default:
+        if (UI.mini[s.phase]) return UI.mini[s.phase].player(s, me);
         return `<div class="stage">${UI.stage(s)}</div>` + (s.phase === 'over' ? '' : '');
     }
   }
@@ -161,10 +162,12 @@
       if (isNaN(n)) return;
       conn.send({ t: 'wager', amount: n });
     } else if (b.dataset.act === 'fanswer') conn.send({ t: 'answer', text: val('fa') });
-    else submit(b.dataset.act);
+    else submit(b.dataset.act, b);
   });
   // Guess the Song and Fast Money
-  function submit(act) {
+  function submit(act, el) {
+    const game = last && UI.mini[last.phase];
+    if (game && game.act) return game.act(last, el, m => conn.send(m), () => render(last));
     if (act === 'bguess' && last.blank) {
       const box = 'bg-' + last.blank.index + '-' + last.blank.shot;
       if (val(box).trim()) { conn.send({ t: 'blank:guess', text: val(box) }); const i = document.getElementById(box); i.value = ''; i.blur(); }
@@ -175,7 +178,7 @@
       conn.send(act === 'mpass' ? { t: 'money:pass', qi } : { t: 'money:answer', qi, text: val('ma-' + qi) });
     }
   }
-  app.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset.enter) { e.preventDefault(); submit(e.target.dataset.enter); } });
+  app.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset.enter) { e.preventDefault(); submit(e.target.dataset.enter, e.target); } });
 })();
 </script>
 </body>

@@ -688,6 +688,7 @@
     }
     else if (h === 'money:submit') submitMoney();
     else if (h === 'money:done' && S.money.state === 'reveal' && S.money.board && S.money.board.some(r => r.cells.some(c => c.points === null)) && !confirm('Some answers haven’t been revealed. Move on anyway?')) return;
+    else if (h === 'bluff:next' || h === 'timeline:next' || h === 'wheel:next' || h === 'bluff:reveal') { b.disabled = true; send({ t: h }); } // no double clicks
     else send({ t: h, pid, mid: b.dataset.mid, restart: !!b.dataset.restart, qi: +b.dataset.qi, points: b.dataset.points, correct: b.dataset.correct === '1' });
   });
   addEventListener('keydown', e => {
@@ -698,6 +699,8 @@
       if (S.phase === 'clue' && cur) { if (cur.state === 'reading' && !cur.dd) send({ t: 'open' }); else if (cur.state === 'answer') send({ t: 'next' }); }
       if (S.phase === 'song') { if (S.song.state === 'ready') send({ t: 'song:play' }); else if (S.song.state === 'answer') send({ t: 'song:next' }); }
       if (S.phase === 'blank') { const g = S.blank; if (g.state === 'ready') send({ t: 'blank:show' }); else if (g.state === 'showing') send({ t: 'blank:next' }); else if (g.state === 'answer') send({ t: 'blank:done' }); }
+      const game = UI.mini[S.phase];
+      if (game && game.space) { const msg = game.space(S); if (msg) send(msg); }
     } else if (S.phase === 'blank' && S.blank.state === 'buzzed') {
       if (e.key === 'y' || e.key === 'Y') send({ t: 'blank:judge', correct: true });
       if (e.key === 'n' || e.key === 'N') send({ t: 'blank:judge', correct: false });

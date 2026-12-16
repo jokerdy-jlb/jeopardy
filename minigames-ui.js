@@ -233,5 +233,181 @@
     },
   };
 
-  UI.mini = { song, money: fastMoney, blank };
+  /* ---------------- shared by the party games ---------------- */
+  const chips = (s, ids) => ids.map(id => `<span class="chip">${esc(name(s, id))}</span>`).join('');
+  const clock = g => (g.deadline ? timer(g.deadline, g.total) : '');
+
+  /* ---------------- Steal Wheel ---------------- */
+  const COLORS = ['#d7263d', '#1b998b', '#f46036', '#5b3fd6', '#2e86ab', '#c5a100', '#a23b72', '#3c7a3e'];
+  function wheelArt(w) {
+    const n = w.segments.length, step = 360 / n;
+    const slices = w.segments.map((g, i) => `${COLORS[i % COLORS.length]} ${i * step}deg ${(i + 1) * step}deg`).join(',');
+    const labels = w.segments.map((g, i) => `<span style="transform: rotate(${(i + 0.5) * step}deg)"><b>${esc(g.label)}</b></span>`).join('');
+    // the pointer is at the top: turn until the middle of the chosen slice is under it
+    const end = w.pick < 0 ? 0 : 360 * 6 - (w.pick + 0.5) * step;
+    let style = `background: conic-gradient(${slices});`;
+    if (w.state === 'spinning') style += `--end: ${end}deg; animation: spin ${w.spinMs}ms cubic-bezier(.15,.7,.15,1) forwards; animation-delay: -${Math.max(0, UI.now() - w.spinStart)}ms;`;
+    else style += `transform: rotate(${end}deg);`;
+    return `<div class="wheelbox"><div class="pointer"></div><div class="wheel" style="${style}">${labels}</div></div>`;
+  }
+  const wheel = {
+    stage(s) {
+      const w = s.wheel, who = w.spinner ? esc(name(s, w.spinner)) : '';
+      let h = `<div class="clue"><div class="meta">Steal Wheel${w.turns > 1 ? ` — spin ${w.turn + 1} of ${w.turns}` : ''}</div>` + wheelArt(w);
+      if (w.state === 'ready') h += `<div class="status gold">${who} is up!</div>`;
+      else if (w.state === 'spinning') h += `<div class="status open">${who} is spinning…</div>`;
+      else if (w.state === 'choose') h += `<div class="ans">${esc(w.segments[w.pick].label)}</div><div class="status gold">${who} is choosing a target…</div>`;
+      else h += `<div class="ans">${esc(w.result)}</div>${who ? `<div class="muted">${who}</div>` : ''}`;
+      return h + '</div>';
+    },
+    player(s, me) {
+      const w = s.wheel, mine = w.spinner === me.id;
+      let h = `<div class="stage"><div class="clue"><div class="meta">Steal Wheel</div>${wheelArt(w)}</div></div>`;
+      if (mine && w.state === 'ready') h += '<button class="buzz go" data-act="spin">SPIN!</button>';
+      else if (mine && w.state === 'choose') h += `<div class="msg"><b>${esc(w.segments[w.pick].label)}</b> — pick someone!</div>` +
+        s.players.filter(p => p.id !== me.id).map(p => `<button class="primary" style="padding:1em" data-act="target" data-pid="${p.id}">${esc(p.name)} (${money(p.score)})</button>`).join('');
+      else if (w.state === 'done') h += `<div class="msg"><b>${esc(name(s, w.spinner))}</b>: ${esc(w.result)}</div>`;
+      else h += `<div class="msg">${mine ? 'Spinning…' : esc(name(s, w.spinner)) + (w.state === 'ready' ? ' is up' : '’s turn')}</div>`;
+      return h;
+    },
+    controls(s, h) {
+      const w = s.wheel;
+      if (w.state === 'ready') return btn('primary', 'wheel:spin', `Spin for ${esc(name(s, w.spinner))} <kbd>Space</kbd>`) + btn('ghost', 'wheel:next', 'Skip');
+      if (w.state === 'spinning') return '<span class="muted">Spinning…</span>';
+      if (w.state === 'choose') return '<b style="width:100%;text-align:center">Pick a target (or let them choose on their phone)</b>' +
+        s.players.filter(p => p.id !== w.spinner).map(p => btn('primary', 'wheel:target', `${esc(p.name)} (${money(p.score)})`, `data-pid="${p.id}"`)).join('');
+      return btn('primary', 'wheel:next', (w.turn + 1 < w.turns ? 'Next spinner ▶' : h.nextLabel(s, 'Continue to ')) + ' <kbd>Space</kbd>');
+    },
+    space: s => (s.wheel.state === 'ready' ? { t: 'wheel:spin' } : s.wheel.state === 'done' ? { t: 'wheel:next' } : null),
+    act(s, el, send) {
+      if (el.dataset.act === 'spin') send({ t: 'wheel:spin' });
+      if (el.dataset.act === 'target') send({ t: 'wheel:target', pid: el.dataset.pid });
+    },
+    sfx(a, b) {
+      if (!a || !b.wheel || a.phase !== b.phase || a.wheel.state === b.wheel.state) return;
+      if (b.wheel.state === 'spinning') for (let i = 0, t = 0; i < 22; i++) { UI.beep(440 + (i % 2) * 220, 0.04, 'square', 0.06, t); t += 0.06 + i * 0.012; }
+      else if (b.wheel.state === 'done') UI.cue('correct', rightBeep);
+    },
+  };
+
+  /* ---------------- Bluff ---------------- */
+  function bluffResults(s) {
+    const b = s.bluff;
+    return '<div class="results">' + b.shown.map(o => {
+      const pts = o.truth ? b.truthPoints : b.foolPoints;
+      const who = o.truth ? '<b style="color:var(--good)">THE TRUTH</b>' : 'Made up by ' + esc(o.authors.map(id => name(s, id)).join(', '));
+      const got = o.voters.length ? (o.truth ? `${esc(o.voters.map(id => name(s, id)).join(', '))} +${money(pts)}` : `Fooled ${esc(o.voters.map(id => name(s, id)).join(', '))} +${money(pts * o.voters.length)}`) : 'Nobody picked it';
+      return `<div class="res ${o.truth ? 'ok' : ''}"><div><b>${esc(o.text)}</b><br><span class="muted">${who}</span></div><div style="text-align:right">${got}</div></div>`;
+    }).join('') + '</div>';
+  }
+  const bluff = {
+    stage(s) {
+      const b = s.bluff, host = s.role === 'host';
+      let h = `<div class="clue"><div class="meta">Bluff — ${b.index + 1} of ${b.count}</div><div class="q">${esc(b.q)}</div>`;
+      if (b.state === 'write') h += `<div class="status gold">Make up a believable answer! (${b.submitted.length} of ${s.players.length} in)</div>${clock(b)}`;
+      else if (b.state === 'vote') h += `<div class="status open">Which one is true? (${b.voted.length} of ${s.players.length} voted)</div>${clock(b)}<div class="results">` +
+        b.options.map(o => `<div class="res"><b>${esc(o.text)}</b></div>`).join('') + '</div>';
+      else h += bluffResults(s);
+      if (host && b.state !== 'reveal') h += `<div class="hostans"><small>Truth (host only)</small>${esc(b.answer)}</div>`;
+      if (host && b.state === 'write') h += '<div class="muted">' + Object.entries(b.fakes).map(([id, t]) => `${esc(name(s, id))}: “${esc(t)}”`).join(' · ') + '</div>';
+      return h + '</div>';
+    },
+    player(s, me) {
+      const b = s.bluff, head = `<div class="qbox"><small>Bluff — ${b.index + 1} of ${b.count}</small>${esc(b.q)}</div>` + clock(b);
+      if (b.state === 'write') {
+        const id = `bf-${b.index}`;
+        return head + (b.tooTrue ? '<div class="status bad center">That’s the real answer! Make something up.</div>' : '') +
+          `<div class="card">${b.mine ? `<p class="muted" style="margin-top:0">Your bluff: “${esc(b.mine)}” (you can change it)</p>` : ''}<label for="${id}">Your made-up answer</label>
+          <input id="${id}" data-enter="write" maxlength="80" autocomplete="off"><button class="primary" style="width:100%;margin-top:.8em" data-act="write">${b.mine ? 'Change it' : 'Submit'}</button></div>`;
+      }
+      if (b.state === 'vote') return head + '<div class="center">Pick the real answer</div>' + b.options.map(o =>
+        `<button class="${b.myVote === o.id ? 'primary' : ''}" style="padding:1em" data-act="pick" data-id="${o.id}" ${o.own ? 'disabled' : ''}>${b.myVote === o.id ? '✔ ' : ''}${esc(o.text)}${o.own ? ' <small>(yours)</small>' : ''}</button>`).join('');
+      return head + `<div class="stage">${bluffResults(s)}</div>`;
+    },
+    controls(s, h) {
+      const b = s.bluff;
+      if (b.state === 'write') return btn('primary', 'bluff:vote-now', 'Start voting ▶ <kbd>Space</kbd>');
+      if (b.state === 'vote') return btn('primary', 'bluff:close', 'Close voting <kbd>Space</kbd>');
+      if (b.left) return btn('primary', 'bluff:reveal', `${b.left === 1 ? 'Reveal the truth' : 'Reveal next'} <kbd>Space</kbd>`);
+      return btn('primary', 'bluff:next', (b.index + 1 < b.count ? 'Next question ▶' : h.nextLabel(s, 'Continue to ')) + ' <kbd>Space</kbd>');
+    },
+    space: s => ({ t: s.bluff.state === 'write' ? 'bluff:vote-now' : s.bluff.state === 'vote' ? 'bluff:close' : s.bluff.left ? 'bluff:reveal' : 'bluff:next' }),
+    act(s, el, send) {
+      const b = s.bluff;
+      if (el.dataset.act === 'write' || el.dataset.enter === 'write') {
+        const box = document.getElementById('bf-' + b.index);
+        if (box && box.value.trim()) { send({ t: 'bluff:write', text: box.value }); box.value = ''; box.blur(); }
+      }
+      if (el.dataset.act === 'pick') send({ t: 'bluff:pick', id: +el.dataset.id });
+    },
+    sfx(a, b) {
+      if (!a || !b.bluff || a.phase !== b.phase) return;
+      const count = x => (x.bluff.shown ? x.bluff.shown.length : 0);
+      if (count(b) > count(a)) { const o = b.bluff.shown[count(b) - 1]; if (o.truth) UI.cue('correct', rightBeep); else UI.cue('wrong', () => UI.beep(220, 0.3, 'sawtooth', 0.1)); }
+      else if (a.bluff.state !== b.bluff.state && b.bluff.state === 'vote') UI.beep(660, 0.2, 'triangle');
+    },
+  };
+
+  /* ---------------- Timeline ---------------- */
+  const drafts = {}; // the order a player is still arranging, per puzzle
+  function arranged(s) {
+    const t = s.timeline, key = [s.code, s.stage.index, t.index].join('-');
+    if (!drafts[key]) drafts[key] = t.mine ? [...t.mine] : t.items.map(i => i.id);
+    return drafts[key];
+  }
+  function places(s) { // the reveal, one place at a time
+    const t = s.timeline;
+    return '<div class="results">' + Array.from({ length: t.places }, (_, i) => {
+      const x = t.shown[i];
+      if (!x) return `<div class="res"><span><span class="rank">${i + 1}</span> <span class="muted">???</span></span></div>`;
+      return `<div class="res ok"><span><span class="rank">${i + 1}</span> <b>${esc(x.text)}</b> <span class="muted">${esc(x.detail)}</span></span><span class="muted">${x.right.length ? '✔ ' + esc(x.right.map(id => name(s, id)).join(', ')) : 'nobody'}</span></div>`;
+    }).join('') + '</div>';
+  }
+  const earnings = s => (s.timeline.shown.length === s.timeline.places
+    ? '<div>' + s.players.map(p => `<span class="chip">${esc(p.name)} +${money(s.timeline.earned[p.id] || 0)}</span>`).join('') + '</div>' : '');
+  const timeline = {
+    stage(s) {
+      const t = s.timeline, host = s.role === 'host';
+      let h = `<div class="clue"><div class="meta">Timeline — ${t.index + 1} of ${t.count} · ${money(t.per)} per correct place</div><div class="q" style="font-size:1.8rem">${esc(t.title)}</div>`;
+      if (t.state === 'order') {
+        h += '<div>' + t.items.map(i => `<span class="chip" style="font-size:1.1rem">${esc(i.text)}</span>`).join('') + '</div>';
+        h += `<div class="status gold">Put them in order! (${t.submitted.length} of ${s.players.length} locked in)</div>${clock(t)}`;
+        if (host) h += `<div class="hostans"><small>Correct order (host only)</small>${t.solution.map(x => esc(x.text) + (x.detail ? ` (${esc(x.detail)})` : '')).join(' → ')}</div>`;
+      } else h += places(s) + earnings(s);
+      return h + '</div>';
+    },
+    player(s, me) {
+      const t = s.timeline, head = `<div class="qbox"><small>Timeline — ${t.index + 1} of ${t.count}</small>${esc(t.title)}</div>` + clock(t);
+      if (t.state !== 'order') return head + `<div class="stage">${places(s)}${earnings(s)}</div>`;
+      const order = arranged(s), sent = t.mine && t.mine.join() === order.join();
+      return head + order.map((id, i) => `<div class="move"><span class="rank">${i + 1}</span><b>${esc(t.items[id].text)}</b>
+          <button data-act="move" data-i="${i}" data-by="-1" ${i ? '' : 'disabled'} aria-label="Move up">▲</button>
+          <button data-act="move" data-i="${i}" data-by="1" ${i + 1 < order.length ? '' : 'disabled'} aria-label="Move down">▼</button></div>`).join('') +
+        `<button class="primary" style="padding:1em;font-size:1.2rem" data-act="lock">${sent ? '✔ Locked in' : t.mine ? 'Update my order' : 'Lock in my order'}</button>`;
+    },
+    controls(s, h) {
+      const t = s.timeline;
+      if (t.state === 'order') return btn('primary', 'timeline:lock', 'Lock all and reveal ▶ <kbd>Space</kbd>');
+      if (t.shown.length < t.places) return btn('primary', 'timeline:reveal', `Reveal place ${t.shown.length + 1} <kbd>Space</kbd>`);
+      return btn('primary', 'timeline:next', (t.index + 1 < t.count ? 'Next timeline ▶' : h.nextLabel(s, 'Continue to ')) + ' <kbd>Space</kbd>');
+    },
+    space: s => ({ t: s.timeline.state === 'order' ? 'timeline:lock' : s.timeline.shown.length < s.timeline.places ? 'timeline:reveal' : 'timeline:next' }),
+    act(s, el, send, redraw) {
+      const order = arranged(s);
+      if (el.dataset.act === 'move') {
+        const i = +el.dataset.i, j = i + +el.dataset.by;
+        [order[i], order[j]] = [order[j], order[i]];
+        redraw();
+      }
+      if (el.dataset.act === 'lock') send({ t: 'timeline:order', order });
+    },
+    sfx(a, b) {
+      if (!a || !b.timeline || a.phase !== b.phase) return;
+      if (b.timeline.shown.length > a.timeline.shown.length) {
+        if (b.timeline.shown[b.timeline.shown.length - 1].right.length) UI.cue('correct', rightBeep); else UI.cue('wrong', () => UI.beep(220, 0.3, 'sawtooth', 0.1));
+      }
+    },
+  };
+
+  UI.mini = { song, money: fastMoney, blank, wheel, bluff, timeline };
 })();
