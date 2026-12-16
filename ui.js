@@ -174,6 +174,7 @@
     o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + dur + 0.02);
   };
   UI.sfx = (prev, s) => {
+    if (s.intro !== null && s.intro >= 0 && (!prev || prev.intro !== s.intro)) { UI.beep(392, 0.18, 'triangle'); UI.beep(587, 0.3, 'triangle', 0.12, 0.12); }
     const mini = UI.mini && UI.mini[s.phase];
     if (mini) mini.sfx(prev, s);
     const b = s.cur, a = prev && prev.cur;
@@ -204,6 +205,10 @@
     }
     return h + '</div>';
   };
+
+  UI.introSlide = s => (s.intro < 0
+    ? `<div class="clue slide"><div class="dd">${esc(s.stage.name)}</div><div class="status muted">Get ready for the categories…</div></div>`
+    : `<div class="clue slide"><div class="meta">Category ${s.intro + 1} of ${s.cats.length}</div><div class="category">${esc(s.cats[s.intro].name)}</div></div>`);
 
   UI.scores = s => {
     const cur = s.cur || s.song || s.blank;
@@ -242,6 +247,7 @@
         </div>`;
       }
       case 'board':
+        if (s.intro !== null) return UI.introSlide(s);
         return (s.stage.boards > 1 ? `<h2 class="logo center">${esc(s.stage.name)}</h2>` : '') + UI.board(s, opts.pick);
       case 'clue': {
         const cat = s.cats[cur.c].name, name = cur.buzzer ? esc(UI.who(s, cur.buzzer)) : '';

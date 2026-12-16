@@ -165,3 +165,5 @@ main .stage .clue { min-height: 0; }
 .move { display: flex; align-items: center; gap: .6em; background: var(--panel2); border-radius: 10px; padding: .4em .6em; }
 .move b { flex: 1; }
 .move button { padding: .7em 1em; }
+.category { font-family: var(--display); text-transform: uppercase; letter-spacing: .04em; font-size: clamp(2rem, 7vw, 5.5rem); line-height: 1.15; text-shadow: 0 5px 0 #000a; animation: slidein .45s ease-out; overflow-wrap: anywhere; }
+@keyframes slidein { from { transform: translateX(60px) scale(.9); opacity: 0; } to { transform: none; opacity: 1; } }

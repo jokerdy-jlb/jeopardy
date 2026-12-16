@@ -141,6 +141,7 @@
 
     <div class="row" style="justify-content:flex-end">
       <button class="ghost" id="bSave">💾 Save to this computer</button>
+      <button class="ghost" id="bTest" title="Rehearse with placeholder players who buzz and answer on their own">🧪 Test game</button>
       <button class="primary" id="bHost" style="font-size:1.3rem;padding:.7em 1.8em">Host this game ▶</button>
     </div>
     <p class="err center" id="eErr"></p>
@@ -171,6 +172,7 @@
   <div class="top">
     <h1 class="logo" style="margin:0;font-size:1.6rem" id="gTitle"></h1>
     <span class="muted">Code <b id="gCode" style="color:var(--gold);letter-spacing:.2em"></b></span>
+    <b id="gTest" class="hidden" style="background:var(--bad);color:#fff;border-radius:6px;padding:.1em .6em">TEST GAME · placeholder players</b>
     <a class="btn" id="aDisplay" target="_blank" style="text-decoration:none;background:var(--panel2);padding:.4em .9em;border-radius:8px;color:var(--text)">📺 Open TV display</a>
     <button class="ghost small" id="bMute">🔊</button>
     <button class="ghost small" data-h="editor">End game</button>
@@ -522,7 +524,10 @@
   }
 
   /* ================= start / resume ================= */
-  $('#bHost').onclick = () => {
+  let testing = false;
+  $('#bTest').onclick = () => host(true);
+  $('#bHost').onclick = () => host(false);
+  function host(test) {
     const empty = B.stages.reduce((n, s) => n + (s.cats || []).reduce((m, c) => m + c.clues.filter(q => !q.q.trim() || !q.a.trim()).length, 0), 0);
     const warnings = empty ? [empty + ' clue(s) are missing a clue or answer.'] : [];
     const blocked = [];
@@ -532,13 +537,14 @@
       warnings.push(...found.warn); blocked.push(...found.block);
     });
     if (blocked.length) return alert('Fix these before hosting:\n\n' + blocked.join('\n'));
-    if (warnings.length && !confirm(warnings.join('\n') + '\nStart anyway?')) return;
+    if (!test && warnings.length && !confirm(warnings.join('\n') + '\nStart anyway?')) return;
     $('#eErr').textContent = '';
+    testing = test;
     session = null; connect();
-  };
+  }
   function connect() {
     if (conn) conn.close();
-    conn = UI.connect(() => (session ? { t: 'host:resume', code: session.code, token: session.token } : { t: 'host:create', board: B, settings: prefs() }), {
+    conn = UI.connect(() => (session ? { t: 'host:resume', code: session.code, token: session.token } : { t: 'host:create', board: B, settings: prefs(), test: testing }), {
       status: ok => $('#conn').classList.toggle('hidden', ok),
       hello: m => { session = { code: m.code, token: m.token }; localStorage.setItem(HOST_KEY, JSON.stringify(session)); },
       err: m => { toast(m.m); if (m.fatal) { localStorage.removeItem(HOST_KEY); session = null; showEditor(); } },
@@ -581,7 +587,13 @@
         return B_('primary', 'start', 'Start game ▶', ready ? '' : 'disabled') + (ready ? '' : '<span class="muted">Waiting for at least one player…</span>') +
           (wait ? `<span class="muted" style="width:100%;text-align:center">Still loading game files: ${wait}</span>` : '');
       }
-      case 'board': return `<span class="muted">Click a square to pick a clue (DD = Daily Double, only you can see that).</span>` +
+      case 'board':
+        if (s.intro !== null) {
+          if (s.intro < 0) return B_('primary', 'intro:next', '🎬 Present the categories <kbd>Space</kbd>') + B_('ghost', 'intro:skip', 'Just show the board');
+          return B_('ghost', 'intro:back', '◀ Back') + B_('primary', 'intro:next', (s.intro + 1 < s.cats.length ? 'Next category ▶' : 'Reveal the board ▶') + ' <kbd>Space</kbd>') +
+            B_('ghost small', 'intro:skip', 'Skip to the board');
+        }
+        return `<span class="muted">Click a square to pick a clue (DD = Daily Double, only you can see that).</span>` +
         B_(unused(s) ? 'ghost' : 'primary', 'advance', nextLabel(s, 'Next: ')) + B_('ghost small', 'restart', 'Reset game');
       case 'clue': {
         const media = cur.media && cur.state !== 'wager' ? (cur.media.playing ? B_('ghost', 'media:pause', '⏸ Pause media') : B_('ghost', 'media:play', '▶ Play media')) + B_('ghost', 'media:play', '⟲ From start', 'data-restart="1"') : '';
@@ -633,6 +645,7 @@
 
   function renderGame(s) {
     $('#gTitle').textContent = s.title; $('#gCode').textContent = s.code;
+    $('#gTest').classList.toggle('hidden', !s.test);
     $('#aDisplay').href = 'display.html?code=' + s.code;
     UI.setHTML($('#stage'), UI.stage(s, { pick: s.phase === 'board' }));
     UI.setHTML($('#controls'), controls(s));
@@ -667,6 +680,7 @@
   $('#sTheme').oninput = () => UI.theme($('#sTheme').value); // live preview while picking
   $('#bMute').onclick = () => { UI.muted = !UI.muted; $('#bMute').textContent = UI.muted ? '🔇' : '🔊'; };
 
+  let lastStep = 0;
   document.addEventListener('click', e => {
     if (!S) return;
     const cell = e.target.closest('#stage .cell');
@@ -688,7 +702,10 @@
     }
     else if (h === 'money:submit') submitMoney();
     else if (h === 'money:done' && S.money.state === 'reveal' && S.money.board && S.money.board.some(r => r.cells.some(c => c.points === null)) && !confirm('Some answers haven’t been revealed. Move on anyway?')) return;
-    else if (h === 'bluff:next' || h === 'timeline:next' || h === 'wheel:next' || h === 'bluff:reveal') { b.disabled = true; send({ t: h }); } // no double clicks
+    else if (/^(intro:next|bluff:next|bluff:reveal|timeline:next|wheel:next)$/.test(h)) {
+      // ignore a double click, without greying out a button that may stay on screen
+      if (Date.now() - lastStep > 400) { lastStep = Date.now(); send({ t: h }); }
+    }
     else send({ t: h, pid, mid: b.dataset.mid, restart: !!b.dataset.restart, qi: +b.dataset.qi, points: b.dataset.points, correct: b.dataset.correct === '1' });
   });
   addEventListener('keydown', e => {
@@ -696,6 +713,7 @@
     const cur = S.cur;
     if (e.code === 'Space') {
       e.preventDefault();
+      if (S.phase === 'board' && S.intro !== null) send({ t: 'intro:next' });
       if (S.phase === 'clue' && cur) { if (cur.state === 'reading' && !cur.dd) send({ t: 'open' }); else if (cur.state === 'answer') send({ t: 'next' }); }
       if (S.phase === 'song') { if (S.song.state === 'ready') send({ t: 'song:play' }); else if (S.song.state === 'answer') send({ t: 'song:next' }); }
       if (S.phase === 'blank') { const g = S.blank; if (g.state === 'ready') send({ t: 'blank:show' }); else if (g.state === 'showing') send({ t: 'blank:next' }); else if (g.state === 'answer') send({ t: 'blank:done' }); }

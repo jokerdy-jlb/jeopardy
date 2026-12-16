@@ -95,6 +95,7 @@
           s.players.map(t => `<button class="${t.id === me.id ? 'primary' : ''}" style="padding:1em" data-team="${t.id}">${t.id === me.id ? '✔ ' : ''}${esc(t.name)}<br><small>${esc(s.members.filter(m => m.team === t.id).map(m => m.name).join(', ') || 'nobody yet')}</small></button>`).join('');
         return `<div class="msg">You're in, <b>${esc(me.name)}</b>!<br><span class="muted">Waiting for the host to start…</span></div>`;
       case 'board':
+        if (s.intro !== null) return `<div class="stage">${UI.introSlide(s)}</div>`;
         if (s.control === me.id && s.rules.playersPick) return `<div class="center"><b style="color:var(--gold)">★ ${s.teams ? 'Your team picks' : 'Your pick'}!</b></div>${UI.board(s, true)}`;
         return `<div class="msg">${s.stage.boards > 1 ? `<div class="logo">${esc(s.stage.name)}</div><br>` : ''}${s.control === me.id ? '<b style="color:var(--gold)">★ You have control!</b><br>Tell the host which clue you want.' : (s.control ? `<b>${esc(UI.name(s, s.control))}</b> has control.` : 'Waiting for the host to pick a clue…')}</div>`;
       case 'clue': {

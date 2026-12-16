@@ -166,7 +166,7 @@ function view(room, role, pid, conn) {
   const stages = room.board.stages, board = boardOf(room), next = stages[room.stage + 1];
   const v = {
     now: Date.now(), code: room.code, title: room.board.title, phase: room.phase, role, you: pid || null,
-    hostOnline: [...room.conns].some(c => c.role === 'host'),
+    hostOnline: [...room.conns].some(c => c.role === 'host'), test: !!room.test,
     settings: room.settings,
     stage: {
       ...stageInfo(stageOf(room)), index: room.stage, count: stages.length,
@@ -176,7 +176,7 @@ function view(room, role, pid, conn) {
     used: [...room.used],
     control: room.control,
     players: [...room.players.values()].map(p => ({ id: p.id, name: p.name, score: p.score, connected: !!p.conn, by: p.by })),
-    cur: null, final: null,
+    cur: null, final: null, intro: room.phase === 'board' && room.intro !== null && room.intro !== undefined ? room.intro : null,
     rules: { playersPick: !!rulesOf(room).playersPick }, look: lookRefs(room),
   };
   if (teamMode(room)) {
@@ -302,6 +302,7 @@ function push(room) {
   for (const c of room.conns) feed(room, c, urgent);
   for (const c of room.conns) sendState(room, c);
   if (opts.onChange) opts.onChange(room);
+  if (room.test) scheduleBots(room);
 }
 
 /* ---------- game logic ---------- */
@@ -348,6 +349,7 @@ function pickClue(room, c, r) {
   if (room.phase !== 'board') return;
   const cat = boardOf(room).cats[c], q = cat && cat.clues[r];
   if (!q || room.used.has(c + ',' + r)) return;
+  room.intro = null;
   room.cur = { c, r, v: q.v, q: q.q, a: q.a, img: q.img, dd: q.dd, state: q.dd ? 'wager' : 'reading', buzzer: null, tried: [], deadline: 0, wager: 0, result: null, lastWrong: null,
     media: q.media ? { ...q.media, playing: false, playedMs: 0, since: 0 } : null };
   if (q.dd && !room.control) { const ps = [...room.players.values()]; if (ps.length) room.control = ps[0].id; }
@@ -382,6 +384,7 @@ function enterStage(room) {
   clearTimeout(room.timer);
   room.cur = null; room.final = null; room.mini = null; room.used.clear();
   const stage = stageOf(room);
+  room.intro = stage.type === 'board' ? -1 : null; // every new board starts covered
   if (stage.type === 'board') room.phase = 'board'; else MINIGAMES[stage.type].start(room);
 }
 function nextStage(room) {
@@ -407,6 +410,12 @@ function hostMsg(room, m) {
       }
       break;
     case 'pick': pickClue(room, +m.c, +m.r); break;
+    case 'intro:next': // title card, then one category at a time, then the board
+      if (room.phase !== 'board' || room.intro === null) return;
+      room.intro = room.intro + 1 < boardOf(room).cats.length ? room.intro + 1 : null;
+      break;
+    case 'intro:back': if (room.phase !== 'board' || room.intro === null) return; room.intro = Math.max(-1, room.intro - 1); break;
+    case 'intro:skip': if (room.phase !== 'board') return; room.intro = null; break;
     case 'media:play': if (cur && cur.media && cur.state !== 'wager') { if (m.restart) { cur.media.playing = false; cur.media.playedMs = 0; } playMedia(cur); } break;
     case 'media:pause': pauseMedia(cur); break;
     case 'open': if (cur && cur.state === 'reading' && !cur.dd) openBuzz(room); break;
@@ -519,7 +528,7 @@ function playerMsg(room, conn, m) {
   switch (m.t) {
     case 'buzz': doBuzz(room, pid); note(); break;
     case 'pick':
-      if (!rulesOf(room).playersPick || pid !== room.control) return;
+      if (!rulesOf(room).playersPick || pid !== room.control || room.intro !== null) return;
       pickClue(room, +m.c, +m.r);
       break;
     case 'wager': {
@@ -541,6 +550,80 @@ function playerMsg(room, conn, m) {
   push(room);
 }
 
+/* ---------- test games ----------
+   Placeholder players who behave like people, so the maker can rehearse a game alone. */
+const botConn = { send() {}, close() {} };
+const botTimers = new WeakMap(); // kept outside the room so it isn't saved with it
+const pickOne = list => list[Math.floor(Math.random() * list.length)];
+function addBots(room) {
+  const start = rulesOf(room).startScore || 0;
+  if (teamMode(room)) {
+    const teams = [...room.players.keys()];
+    for (let i = 0; i < Math.max(4, teams.length); i++) room.members.set('bot' + (i + 1), { id: 'bot' + (i + 1), name: 'Player ' + (i + 1), team: teams[i % teams.length], token: null, bot: true, conn: botConn });
+    refreshTeams(room);
+  } else {
+    for (let i = 1; i <= 3; i++) room.players.set('bot' + i, { id: 'bot' + i, name: 'Player ' + i, score: start, token: null, bot: true, conn: botConn });
+  }
+}
+// The next thing a placeholder would do, if anything: [delay, competitor id, message]
+function botMove(room) {
+  const m = room.mini, cur = room.cur;
+  const bots = teamMode(room)
+    ? [...new Set([...room.members.values()].filter(x => x.bot).map(x => x.team))]
+    : [...room.players.values()].filter(p => p.bot).map(p => p.id);
+  const waiting = done => bots.find(id => done[id] === undefined);
+  const next = (delay, id, msg) => (id === undefined || id === null ? null : [delay, id, msg]);
+  const buzzer = tried => pickOne(bots.filter(id => !tried.includes(id)));
+  if (room.phase === 'clue' && cur) {
+    if (cur.state === 'open') return next(4000, buzzer(cur.tried), { t: 'buzz' });
+    if (cur.state === 'wager' && bots.includes(room.control)) return next(1500, room.control, { t: 'wager', amount: ddMin(room) + Math.round(Math.random() * (ddMax(room, room.control) - ddMin(room))) });
+  }
+  if (room.phase === 'final_wager') { const id = waiting(room.final.wagers); return next(900, id, { t: 'wager', amount: Math.round(Math.random() * finalMax(room, id)) }); }
+  if (room.phase === 'final_clue') return next(1200, waiting(room.final.answers), { t: 'answer', text: 'What is a test answer?' });
+  if (!m) return null;
+  const stage = stageOf(room);
+  if (room.phase === 'song') {
+    if (stage.mode === 'buzz' && m.state === 'listening') return next(5000, buzzer(m.tried), { t: 'buzz' });
+    if (m.state === 'guessing') return next(1200, waiting(m.guesses), { t: 'song:guess', text: 'A test guess' });
+  }
+  if (room.phase === 'blank' && m.state === 'showing') {
+    if (stage.mode === 'buzz') return next(6000, buzzer(m.tried), { t: 'buzz' });
+    return next(1500, waiting(m.guesses), { t: 'blank:guess', text: 'A test guess' });
+  }
+  if (room.phase === 'money' && m.state === 'turn' && stage.mode === 'typed' && bots.includes(m.current) && m.queue.length) {
+    const survey = stage.questions[m.queue[0]].answers;
+    return next(1500, m.current, { t: 'money:answer', qi: m.queue[0], text: Math.random() < 0.7 ? pickOne(survey).text : 'Test answer ' + Math.ceil(Math.random() * 99) });
+  }
+  if (room.phase === 'wheel' && bots.includes(m.spinner)) {
+    if (m.state === 'ready') return next(2500, m.spinner, { t: 'wheel:spin' });
+    if (m.state === 'choose') return next(2000, m.spinner, { t: 'wheel:target', pid: pickOne([...room.players.keys()].filter(id => id !== m.spinner)) });
+  }
+  if (room.phase === 'bluff') {
+    if (m.state === 'write') { const id = waiting(m.fakes); return next(1500, id, { t: 'bluff:write', text: 'Placeholder bluff ' + (bots.indexOf(id) + 1) }); }
+    if (m.state === 'vote') {
+      const id = waiting(m.votes);
+      const choice = pickOne(m.options.filter(o => !o.authors.includes(id)));
+      return next(1500, id, { t: 'bluff:pick', id: choice && choice.id });
+    }
+  }
+  if (room.phase === 'timeline' && m.state === 'order') {
+    const order = m.mix.map((x, i) => i).sort(() => Math.random() - 0.5);
+    return next(2000, waiting(m.answers), { t: 'timeline:order', order });
+  }
+  return null;
+}
+function scheduleBots(room) {
+  clearTimeout(botTimers.get(room));
+  const move = botMove(room);
+  if (!move) return;
+  const [delay, id, msg] = move;
+  botTimers.set(room, setTimeout(() => {
+    if (rooms.get(room.code) !== room) return;
+    const member = teamMode(room) ? [...room.members.values()].find(x => x.bot && x.team === id) : null;
+    playerMsg(room, { pid: id, member: member && member.id, role: 'player' }, msg);
+  }, delay));
+}
+
 /* ---------- connections ---------- */
 function onMessage(conn, m) {
   if (!m || typeof m.t !== 'string') return;
@@ -559,6 +642,7 @@ function onMessage(conn, m) {
         conns: new Set(), timer: null, lastActive: Date.now(),
       };
       board.rules.teams.forEach((name, i) => room.players.set('team' + i, { id: 'team' + i, name, score: board.rules.startScore, token: null, conn: null }));
+      if (m.test) { room.test = true; addBots(room); }
       rooms.set(room.code, room);
       attach(room, conn, 'host');
       conn.send({ t: 'hello', role: 'host', code: room.code, token: room.hostToken });
@@ -669,6 +753,10 @@ function restore(data) {
     room.stage = String(room.phase).startsWith('final') ? Math.min(1, room.board.stages.length - 1) : 0;
   }
   room.stage = room.stage || 0;
+  if (room.test) { // placeholders come back with the game
+    for (const x of [...room.players.values(), ...room.members.values()]) if (x.bot) x.conn = botConn;
+    if (teamMode(room)) refreshTeams(room);
+  }
   rooms.set(room.code, room);
   if (room.mini && MINIGAMES[room.phase].restore) MINIGAMES[room.phase].restore(room);
   const cur = room.cur;
