@@ -1,6 +1,8 @@
 :root {
   --bg: #0a0e2a; --panel: #131a45; --panel2: #1b2460; --cell: #1c2fc4; --cell-hi: #3148f0;
   --gold: #ffcc33; --text: #f2f5ff; --muted: #8f9bd6; --good: #2ecc71; --bad: #ff4d5e; --line: #2b3680;
+  --input: #0b1033; --cell-used: #0d1250; --hd-top: #2a3dd8; --hd-bottom: #1426a8; --clue-top: #1c2fc4; --clue-bottom: #101c8c;
+  --buzz: #3a4278; --buzz-text: #cfd6ff;
   --display: Impact, "Arial Black", "Arial Narrow", sans-serif;
 }
 * { box-sizing: border-box; }
@@ -21,7 +23,7 @@ button.bad { background: var(--bad); color: #2a0006; }
 button.ghost { background: transparent; border: 1px solid var(--line); border-bottom-width: 1px; }
 button.small { padding: .25em .6em; font-size: .85rem; border-radius: 7px; }
 input, textarea, select {
-  font: inherit; color: var(--text); background: #0b1033; border: 1px solid var(--line); border-radius: 8px; padding: .55em .7em; width: 100%;
+  font: inherit; color: var(--text); background: var(--input); border: 1px solid var(--line); border-radius: 8px; padding: .55em .7em; width: 100%;
 }
 input:focus, textarea:focus, select:focus { outline: 2px solid var(--gold); outline-offset: 0; }
 textarea { resize: vertical; min-height: 90px; }
@@ -41,14 +43,14 @@ label { display: block; font-size: .8rem; color: var(--muted); margin: .7em 0 .2
   display: flex; align-items: center; justify-content: center; text-align: center; border-radius: 6px; user-select: none;
 }
 .board .hd {
-  background: linear-gradient(#2a3dd8, #1426a8); font-family: var(--display); text-transform: uppercase; letter-spacing: .04em;
+  background: linear-gradient(var(--hd-top), var(--hd-bottom)); font-family: var(--display); text-transform: uppercase; letter-spacing: .04em;
   font-size: clamp(.7rem, 1.7vw, 1.5rem); padding: .7em .4em; min-height: 4.4em; border: 2px solid #0007; text-shadow: 0 2px 0 #0008;
 }
 .board .cell {
   background: var(--cell); color: var(--gold); font-family: var(--display); font-size: clamp(1.1rem, 3.4vw, 3rem);
   min-height: clamp(52px, 9vw, 110px); border: 2px solid #0007; text-shadow: 0 3px 0 #000a; position: relative;
 }
-.board .cell.used { background: #0d1250; color: transparent; text-shadow: none; }
+.board .cell.used { background: var(--cell-used); color: transparent; text-shadow: none; }
 .board.pick .cell:not(.used) { cursor: pointer; }
 .board.pick .cell:not(.used):hover { background: var(--cell-hi); transform: scale(1.03); }
 .board .cell .ddtag { position: absolute; top: 3px; right: 4px; font: 700 .6rem "Segoe UI"; color: #fff; background: var(--bad); padding: 1px 5px; border-radius: 5px; text-shadow: none; }
@@ -72,7 +74,7 @@ label { display: block; font-size: .8rem; color: var(--muted); margin: .7em 0 .2
 /* ---------- clue stage ---------- */
 .stage { width: 100%; }
 .clue {
-  background: linear-gradient(#1c2fc4, #101c8c); border: 3px solid #0008; border-radius: 12px; padding: clamp(1em, 3vw, 2.4em);
+  background: linear-gradient(var(--clue-top), var(--clue-bottom)); border: 3px solid #0008; border-radius: 12px; padding: clamp(1em, 3vw, 2.4em);
   min-height: 46vh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: .6em;
 }
 .clue .meta { font-family: var(--display); color: var(--gold); letter-spacing: .08em; font-size: clamp(1rem, 2vw, 1.7rem); text-transform: uppercase; }

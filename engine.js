@@ -38,6 +38,23 @@ function cleanBoard(b) {
   return { title: str(b.title, 60) || 'Jeopardy!', cats, final: { cat: str(f.cat, 40), q: str(f.q, 600), a: str(f.a, 300) } };
 }
 
+const DEFAULT_SETTINGS = { buzzSecs: 10, answerSecs: 8, autoOpen: false, hideClue: false, theme: '#1c2fc4' };
+// Times are in seconds; 0 means no limit. Anything missing or blank keeps its current value.
+function cleanSettings(s, prev) {
+  s = s || {};
+  const secs = (v, old) => {
+    if (v === undefined || v === null || String(v).trim() === '' || !Number.isFinite(+v)) return old;
+    const n = Math.round(+v);
+    return n <= 0 ? 0 : clamp(n, 2, 120);
+  };
+  const flag = (v, old) => (v === undefined ? old : v === true);
+  return {
+    buzzSecs: secs(s.buzzSecs, prev.buzzSecs), answerSecs: secs(s.answerSecs, prev.answerSecs),
+    autoOpen: flag(s.autoOpen, !!prev.autoOpen), hideClue: flag(s.hideClue, !!prev.hideClue),
+    theme: /^#[0-9a-f]{6}$/i.test(s.theme) ? s.theme.toLowerCase() : prev.theme || DEFAULT_SETTINGS.theme,
+  };
+}
+
 /* ---------- state views ---------- */
 const maxClue = r => Math.max(0, ...r.board.cats.flatMap(c => c.clues.map(q => q.v)));
 const ddMax = (r, pid) => Math.max(5, (r.players.get(pid) || { score: 0 }).score, maxClue(r));
@@ -59,10 +76,11 @@ function view(room, role, pid) {
   if (host) v.ddKeys = room.board.cats.flatMap((c, ci) => c.clues.map((q, ri) => (q.dd ? ci + ',' + ri : null))).filter(Boolean);
   const cur = room.cur;
   if (cur) {
-    const hide = cur.state === 'wager' && !host;
+    const buzzHidden = !!room.settings.hideClue && cur.state === 'buzzed' && !cur.dd;
+    const hide = !host && (cur.state === 'wager' || buzzHidden);
     v.cur = {
       c: cur.c, r: cur.r, v: cur.v, dd: cur.dd, state: cur.state, buzzer: cur.buzzer, tried: cur.tried,
-      deadline: cur.deadline, wager: cur.wager, result: cur.result, lastWrong: cur.lastWrong,
+      deadline: cur.deadline, total: cur.total, hidden: buzzHidden, wager: cur.wager, result: cur.result, lastWrong: cur.lastWrong,
       q: hide ? '' : cur.q, img: hide ? '' : cur.img,
       a: host || cur.state === 'answer' ? cur.a : undefined,
       maxWager: cur.dd ? ddMax(room, room.control) : 0,
@@ -101,14 +119,21 @@ function reveal(room, result) {
   room.used.add(cur.c + ',' + cur.r);
 }
 
+// With a limit of 0 there is no deadline: the host decides when time is up
+function startClock(cur, secs) {
+  cur.total = secs * 1000;
+  cur.deadline = secs ? Date.now() + cur.total : 0;
+}
+
 function openBuzz(room) {
   const cur = room.cur;
   clearTimeout(room.timer);
   cur.state = 'open'; cur.buzzer = null;
-  cur.deadline = Date.now() + room.settings.buzzSecs * 1000;
+  startClock(cur, room.settings.buzzSecs);
+  if (!cur.deadline) return;
   room.timer = setTimeout(() => {
     if (room.cur && room.cur.state === 'open') { reveal(room, 'none'); push(room); }
-  }, room.settings.buzzSecs * 1000 + 50);
+  }, cur.total + 50);
 }
 
 function doBuzz(room, pid) {
@@ -116,7 +141,7 @@ function doBuzz(room, pid) {
   if (!cur || cur.state !== 'open' || cur.tried.includes(pid) || !room.players.has(pid)) return;
   clearTimeout(room.timer);
   cur.state = 'buzzed'; cur.buzzer = pid;
-  cur.deadline = Date.now() + room.settings.answerSecs * 1000;
+  startClock(cur, room.settings.answerSecs);
 }
 
 function hostMsg(room, m) {
@@ -135,6 +160,7 @@ function hostMsg(room, m) {
       room.cur = { c, r, v: q.v, q: q.q, a: q.a, img: q.img, dd: q.dd, state: q.dd ? 'wager' : 'reading', buzzer: null, tried: [], deadline: 0, wager: 0, result: null, lastWrong: null };
       if (q.dd && !room.control) { const ps = [...room.players.values()]; if (ps.length) room.control = ps[0].id; }
       room.phase = 'clue';
+      if (room.settings.autoOpen && !q.dd) openBuzz(room);
       break;
     }
     case 'open': if (cur && cur.state === 'reading' && !cur.dd) openBuzz(room); break;
@@ -145,7 +171,7 @@ function hostMsg(room, m) {
       const p = room.players.get(room.control);
       cur.wager = clamp(Math.round(+m.amount || 0), 5, ddMax(room, room.control));
       cur.state = 'buzzed'; cur.buzzer = p ? p.id : null;
-      cur.deadline = Date.now() + room.settings.answerSecs * 1000;
+      startClock(cur, room.settings.answerSecs);
       break;
     }
     case 'judge': {
@@ -174,8 +200,7 @@ function hostMsg(room, m) {
       break;
     }
     case 'settings':
-      room.settings.buzzSecs = clamp(Math.round(+m.buzzSecs) || 10, 2, 120);
-      room.settings.answerSecs = clamp(Math.round(+m.answerSecs) || 8, 2, 120);
+      room.settings = cleanSettings(m, room.settings);
       break;
     case 'final':
       if (room.phase !== 'board' || !room.board.final.q) return;
@@ -224,7 +249,7 @@ function playerMsg(room, conn, m) {
       if (cur && cur.state === 'wager' && room.phase === 'clue' && pid === room.control) {
         cur.wager = clamp(amt, 5, ddMax(room, pid));
         cur.state = 'buzzed'; cur.buzzer = pid;
-        cur.deadline = Date.now() + room.settings.answerSecs * 1000;
+        startClock(cur, room.settings.answerSecs);
       } else if (room.phase === 'final_wager' && room.final.wagers[pid] == null) {
         room.final.wagers[pid] = clamp(amt, 0, finalMax(room, pid));
       } else return;
@@ -251,7 +276,7 @@ function onMessage(conn, m) {
       let board;
       try { board = cleanBoard(m.board); } catch (e) { return conn.send({ t: 'err', m: e.message }); }
       const room = {
-        code: newCode(), hostToken: rid(), board, settings: { buzzSecs: 10, answerSecs: 8 },
+        code: newCode(), hostToken: rid(), board, settings: cleanSettings(m.settings, DEFAULT_SETTINGS),
         players: new Map(), used: new Set(), phase: 'lobby', control: null, cur: null, final: null,
         conns: new Set(), timer: null, lastActive: Date.now(),
       };
@@ -332,7 +357,7 @@ function restore(data) {
   const room = { ...data, used: new Set(data.used), players: new Map(data.players.map(p => [p.id, { ...p, conn: null }])), conns: new Set(), timer: null };
   rooms.set(room.code, room);
   const cur = room.cur;
-  if (cur && cur.state === 'open') {
+  if (cur && cur.state === 'open' && cur.deadline) {
     room.timer = setTimeout(() => { if (room.cur && room.cur.state === 'open') { reveal(room, 'none'); push(room); } }, Math.max(0, cur.deadline - Date.now()) + 50);
   }
 }

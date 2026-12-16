@@ -16,7 +16,7 @@
   .qbox small { display: block; color: var(--gold); font-family: var(--display); letter-spacing: .08em; margin-bottom: .3em; }
   .buzz {
     flex: 1; min-height: 240px; width: 100%; border-radius: 28px; font-family: var(--display); font-size: clamp(2.5rem, 14vw, 5rem); letter-spacing: .06em;
-    border: 0; border-bottom: 10px solid rgba(0,0,0,.35); background: #3a4278; color: #cfd6ff; user-select: none; -webkit-user-select: none;
+    border: 0; border-bottom: 10px solid rgba(0,0,0,.35); background: var(--buzz); color: var(--buzz-text); user-select: none; -webkit-user-select: none;
   }
   .buzz.go { background: var(--good); color: #04210f; box-shadow: 0 0 40px #2ecc7199; animation: pulse 0.7s infinite alternate; }
   .buzz.me { background: var(--gold); color: #1a1500; }
@@ -86,7 +86,7 @@
           if (s.control === me.id) return `<div class="msg"><div class="dd">DAILY DOUBLE!</div></div>` + wagerForm('How much do you wager?', cur.maxWager, 5, 'wg', 'wager');
           return `<div class="msg"><div class="dd">DAILY DOUBLE!</div><br>${esc(UI.name(s, s.control))} is wagering…</div>`;
         }
-        let h = `<div class="qbox"><small>${esc(cat)} — ${money(cur.dd ? cur.wager : cur.v)}</small>${esc(cur.q)}</div>`;
+        let h = `<div class="qbox"><small>${esc(cat)} — ${money(cur.dd ? cur.wager : cur.v)}</small>${cur.hidden ? '<span class="muted">Clue hidden</span>' : esc(cur.q)}</div>`;
         const tried = cur.tried.includes(me.id);
         if (cur.state === 'answer') {
           h += `<div class="qbox" style="background:var(--panel2)"><small>Answer</small>${esc(cur.a)}</div>`;

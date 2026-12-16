@@ -35,6 +35,9 @@
   .frow { display: grid; grid-template-columns: 1fr auto auto; gap: .8em; align-items: center; background: #0007; border-radius: 10px; padding: .5em .9em; width: min(720px, 100%); text-align: left; }
   kbd { background: #0006; border-radius: 4px; padding: 0 .4em; font-size: .8em; }
   .stage .clue { min-height: 40vh; }
+  label.opt { display: flex; align-items: center; gap: .6em; margin: .7em 0 0; font-size: .95rem; text-transform: none; letter-spacing: 0; color: var(--text); cursor: pointer; }
+  label.opt input { width: auto; flex: none; }
+  label.opt input[type=color] { width: 3em; height: 2.2em; padding: 2px; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -118,8 +121,15 @@
       <h3>Players</h3><div id="players"></div>
       <hr style="border:0;border-top:1px solid var(--line);margin:1em 0">
       <div class="grid2" style="grid-template-columns:1fr 1fr">
-        <div><label for="sBuzz" style="margin-top:0">Buzz window (s)</label><input id="sBuzz" type="number" min="2" max="120"></div>
-        <div><label for="sAns" style="margin-top:0">Answer time (s)</label><input id="sAns" type="number" min="2" max="120"></div>
+        <div><label for="sBuzz" style="margin-top:0">Buzz window (s)</label><input id="sBuzz" type="number" min="0" max="120"></div>
+        <div><label for="sAns" style="margin-top:0">Answer time (s)</label><input id="sAns" type="number" min="0" max="120"></div>
+      </div>
+      <p class="muted" style="font-size:.85rem;margin:.4em 0 0">0 = no time limit; you decide when time is up.</p>
+      <label class="opt"><input type="checkbox" id="sAuto"> Open buzzers as soon as a clue opens</label>
+      <label class="opt"><input type="checkbox" id="sHide"> Hide the clue when a player buzzes</label>
+      <div class="row" style="margin-top:.8em">
+        <label class="opt grow" style="margin:0"><input type="color" id="sTheme" value="#1c2fc4"> Theme color</label>
+        <button class="small ghost" data-h="themeReset">Reset</button>
       </div>
       <p class="muted" style="font-size:.85rem;margin-bottom:0">Shortcuts: <kbd>Space</kbd> open buzzers / next · <kbd>Y</kbd> correct · <kbd>N</kbd> incorrect · click a score to edit it · ★ gives control</p>
     </aside>
@@ -134,7 +144,7 @@
 <script>
 (() => {
   const { esc, money, $ } = UI;
-  const SAVE_KEY = 'jp_boards', DRAFT_KEY = 'jp_draft', HOST_KEY = 'jp_host';
+  const SAVE_KEY = 'jp_boards', DRAFT_KEY = 'jp_draft', HOST_KEY = 'jp_host', PREFS_KEY = 'jp_settings';
   let B, conn = null, session = null, S = null, prev = null;
 
   /* ================= editor ================= */
@@ -264,7 +274,7 @@
   };
   function connect() {
     if (conn) conn.close();
-    conn = UI.connect(() => (session ? { t: 'host:resume', code: session.code, token: session.token } : { t: 'host:create', board: B }), {
+    conn = UI.connect(() => (session ? { t: 'host:resume', code: session.code, token: session.token } : { t: 'host:create', board: B, settings: prefs() }), {
       status: ok => $('#conn').classList.toggle('hidden', ok),
       hello: m => { session = { code: m.code, token: m.token }; localStorage.setItem(HOST_KEY, JSON.stringify(session)); },
       err: m => { toast(m.m); if (m.fatal) { localStorage.removeItem(HOST_KEY); session = null; showEditor(); } },
@@ -294,7 +304,8 @@
         if (cur.state === 'wager') return `<input id="hw" type="number" min="5" max="${cur.maxWager}" placeholder="Wager (max ${cur.maxWager})" style="width:12em">` +
           B_('primary', 'wager', 'Set wager for ' + esc(UI.name(s, s.control))) + B_('ghost', 'reveal', 'Skip clue');
         if (cur.state === 'reading') return B_('primary', 'open', 'Open buzzers <kbd>Space</kbd>', cur.dd ? 'disabled' : '') + B_('ghost', 'reveal', 'Reveal answer');
-        if (cur.state === 'open') return B_('ghost', 'lock', 'Lock buzzers') + B_('ghost', 'reveal', 'Reveal answer');
+        if (cur.state === 'open') return cur.deadline ? B_('ghost', 'lock', 'Lock buzzers') + B_('ghost', 'reveal', 'Reveal answer')
+          : B_('primary', 'reveal', '⏱ Time’s up: reveal answer') + B_('ghost', 'lock', 'Lock buzzers');
         if (cur.state === 'buzzed') return `<button class="good" data-h="judge" data-correct="1">✔ Correct <kbd>Y</kbd></button><button class="bad" data-h="judge" data-correct="0">✘ Incorrect <kbd>N</kbd></button>` + B_('ghost', 'reveal', 'Skip / reveal');
         return B_('primary', 'next', 'Back to board <kbd>Space</kbd>');
       case 'final_wager': return B_('primary', 'finalClue', 'Show Final clue ▶') + `<span class="muted">${f.wagered.length}/${s.players.length} wagers in (missing = $0)</span>`;
@@ -347,9 +358,19 @@
     UI.setHTML($('#online'), online(s));
     if (document.activeElement !== $('#sBuzz')) $('#sBuzz').value = s.settings.buzzSecs;
     if (document.activeElement !== $('#sAns')) $('#sAns').value = s.settings.answerSecs;
+    $('#sAuto').checked = !!s.settings.autoOpen;
+    $('#sHide').checked = !!s.settings.hideClue;
+    if (document.activeElement !== $('#sTheme')) $('#sTheme').value = s.settings.theme || UI.DEFAULT_THEME;
   }
-  const sendSettings = () => send({ t: 'settings', buzzSecs: $('#sBuzz').value, answerSecs: $('#sAns').value });
-  $('#sBuzz').onchange = $('#sAns').onchange = sendSettings;
+  const prefs = () => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch (e) { return {}; } };
+  function sendSettings(e) {
+    const o = { buzzSecs: $('#sBuzz').value, answerSecs: $('#sAns').value, autoOpen: $('#sAuto').checked, hideClue: $('#sHide').checked, theme: $('#sTheme').value };
+    localStorage.setItem(PREFS_KEY, JSON.stringify(o)); // remembered for the next game
+    send({ t: 'settings', ...o });
+    e.target.blur(); // so Space goes back to being a shortcut
+  }
+  $('#sBuzz').onchange = $('#sAns').onchange = $('#sAuto').onchange = $('#sHide').onchange = $('#sTheme').onchange = sendSettings;
+  $('#sTheme').oninput = () => UI.theme($('#sTheme').value); // live preview while picking
   $('#bMute').onclick = () => { UI.muted = !UI.muted; $('#bMute').textContent = UI.muted ? '🔇' : '🔊'; };
 
   document.addEventListener('click', e => {
@@ -360,6 +381,7 @@
     const h = b.dataset.h, pid = b.dataset.pid;
     if (h === 'editor') { if (confirm('End this game and go back to the editor? Players will be disconnected.')) { send({ t: 'tunnel:stop' }); localStorage.removeItem(HOST_KEY); session = null; showEditor(); } }
     else if (h === 'copy') navigator.clipboard.writeText(invite(S)).then(() => toast('Invite link copied', true), () => toast('Select the link and press Ctrl+C'));
+    else if (h === 'themeReset') { $('#sTheme').value = UI.DEFAULT_THEME; sendSettings({ target: b }); }
     else if (h === 'score') { const p = S.players.find(x => x.id === pid), v = prompt('New score for ' + p.name, p.score); if (v !== null && v.trim() !== '' && !isNaN(+v)) send({ t: 'adjust', pid, delta: Math.round(+v) - p.score }); }
     else if (h === 'kick') { if (confirm('Remove ' + UI.name(S, pid) + ' from the game?')) send({ t: 'kick', pid }); }
     else if (h === 'restart') { if (confirm('Reset all scores and clues?')) send({ t: 'restart' }); }
@@ -381,6 +403,7 @@
 
   /* ================= boot ================= */
   UI.loadInfo().then(() => S && renderGame(S));
+  UI.theme(prefs().theme);
   fillSelects();
   try { B = fix(JSON.parse(localStorage.getItem(DRAFT_KEY))); } catch (e) { B = SAMPLE(); }
   loadEditor(); checkResume();

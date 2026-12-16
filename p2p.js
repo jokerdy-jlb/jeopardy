@@ -20,7 +20,7 @@
   };
 
   function dispatch(m, h) {
-    if (m.t === 'state') { UI.skew = m.s.now - Date.now(); h.state && h.state(m.s); }
+    if (m.t === 'state') { UI.skew = m.s.now - Date.now(); UI.theme(m.s.settings.theme); h.state && h.state(m.s); }
     else h[m.t] && h[m.t](m);
   }
 

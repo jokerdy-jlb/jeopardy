@@ -7,6 +7,30 @@
   UI.name = (s, id) => (s.players.find(p => p.id === id) || { name: '?' }).name;
   UI.$ = (sel, el) => (el || document).querySelector(sel);
 
+  /* ---------- theme ---------- */
+  UI.DEFAULT_THEME = '#1c2fc4';
+  const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+  const lum = c => c.map(v => ((v /= 255) <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4))).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  UI.theme = hex => {
+    const root = document.documentElement.style, black = [0, 0, 0], white = [255, 255, 255];
+    let base = /^#[0-9a-f]{6}$/i.test(hex || '') ? [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)) : null;
+    const custom = base && hex.toLowerCase() !== UI.DEFAULT_THEME;
+    if (custom) {
+      // Keep text readable: pale colors are darkened, near-black is lifted a little
+      while (lum(base) > 0.12) base = mix(base, black, 0.08);
+      while (lum(base) < 0.015) base = mix(base, white, 0.04);
+    }
+    const shades = {
+      bg: [black, 0.8], input: [black, 0.75], panel: [black, 0.65], panel2: [black, 0.48], line: [black, 0.25],
+      cell: [black, 0], 'cell-hi': [white, 0.14], 'cell-used': [black, 0.6], 'hd-top': [white, 0.08], 'hd-bottom': [black, 0.18],
+      'clue-top': [black, 0], 'clue-bottom': [black, 0.3], buzz: [black, 0.3], 'buzz-text': [white, 0.8], muted: [white, 0.6],
+    };
+    for (const name in shades) {
+      if (custom) root.setProperty('--' + name, 'rgb(' + mix(base, ...shades[name]).join(',') + ')');
+      else root.removeProperty('--' + name); // the stylesheet's original blue
+    }
+  };
+
   /* Replace innerHTML only when it changed, keeping what the user typed in inputs */
   UI.setHTML = (el, html) => {
     if (el.__html === html) return;
@@ -41,7 +65,7 @@
       ws.onopen = () => { retry = 500; h.status && h.status(true); ws.send(JSON.stringify(typeof hello === 'function' ? hello() : hello)); };
       ws.onmessage = e => {
         const m = JSON.parse(e.data);
-        if (m.t === 'state') { UI.skew = m.s.now - Date.now(); h.state && h.state(m.s); }
+        if (m.t === 'state') { UI.skew = m.s.now - Date.now(); UI.theme(m.s.settings.theme); h.state && h.state(m.s); }
         else {
           if (m.t === 'err' && m.fatal) { closed = true; }
           if (m.t === 'kicked') { closed = true; }
@@ -141,10 +165,14 @@
           if (host) h += `<div class="q" style="font-size:1.4rem;opacity:.85">${esc(cur.q)}</div>`;
         } else {
           h += `<div class="meta">${esc(cat)} — ${cur.dd ? 'Daily Double ' + money(cur.wager) : money(cur.v)}</div>`;
-          if (cur.img) h += `<img src="${esc(cur.img)}" alt="">`;
-          h += `<div class="q">${esc(cur.q)}</div>`;
-          if (cur.state === 'open') h += `<div class="status open">BUZZERS OPEN</div>${timer(cur.deadline, s.settings.buzzSecs * 1000)}`;
-          else if (cur.state === 'buzzed') h += `<div class="status gold">${name} ${cur.dd ? 'answers' : 'buzzed in'}!</div>${timer(cur.deadline, s.settings.answerSecs * 1000)}`;
+          if (cur.hidden && !host) h += '<div class="q muted">Clue hidden</div>';
+          else {
+            if (cur.img) h += `<img src="${esc(cur.img)}" alt="">`;
+            h += `<div class="q">${esc(cur.q)}</div>`;
+            if (cur.hidden) h += '<div class="muted">Hidden from players while they answer</div>';
+          }
+          if (cur.state === 'open') h += `<div class="status open">BUZZERS OPEN</div>${cur.deadline ? timer(cur.deadline, cur.total) : ''}`;
+          else if (cur.state === 'buzzed') h += `<div class="status gold">${name} ${cur.dd ? 'answers' : 'buzzed in'}!</div>${cur.deadline ? timer(cur.deadline, cur.total) : ''}`;
           else if (cur.state === 'reading') h += `<div class="status muted">${cur.lastWrong ? 'Buzzers closed' : ''}</div>`;
         }
         if (cur.state === 'answer') {
