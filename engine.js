@@ -12,6 +12,8 @@ const rooms = new Map();
 const rid = () => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 const str = (x, n) => String(x == null ? '' : x).slice(0, n);
+// A whole number from a saved game; blank or nonsense gives the fallback
+const whole = (v, lo, hi, fallback) => (v !== null && v !== undefined && String(v).trim() !== '' && Number.isFinite(+v) ? clamp(Math.round(+v), lo, hi) : fallback);
 
 function newCode() {
   const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -21,6 +23,31 @@ function newCode() {
 }
 
 const BOARD_NAMES = ['Jeopardy!', 'Double Jeopardy!', 'Triple Jeopardy!'];
+const FONTS = ['classic', 'clean', 'rounded', 'serif', 'typewriter', 'comic', 'custom'];
+const SOUNDS = ['buzz', 'correct', 'wrong', 'win'];
+
+// A web link, or an uploaded file of one of these kinds that isn't too big
+function asset(value, kinds, max) {
+  const s = String(value || '');
+  if (/^https?:\/\//i.test(s)) return s.slice(0, 500);
+  const head = /^data:([a-z]+)\/[\w.+-]+;base64,/.exec(s);
+  return head && kinds.includes(head[1]) && s.length <= max && /^[A-Za-z0-9+/=]*$/.test(s.slice(head[0].length)) ? s : '';
+}
+const cleanMedia = m => {
+  const src = m ? asset(m.src, ['audio', 'video'], 7500000) : '';
+  return src ? { type: m.type === 'video' ? 'video' : 'audio', src } : null;
+};
+function cleanRules(r) {
+  r = r || {};
+  const teams = [...new Set((Array.isArray(r.teams) ? r.teams : []).map(t => str(t, 20).trim()).filter(Boolean))].slice(0, 8);
+  return { startScore: whole(r.startScore, 0, 1000000, 0), negative: r.negative !== false, playersPick: !!r.playersPick, teams: teams.length > 1 ? teams : [] };
+}
+function cleanLook(l) {
+  l = l || {};
+  const sounds = {};
+  for (const k of SOUNDS) sounds[k] = asset(l.sounds && l.sounds[k], ['audio'], 1500000);
+  return { bg: asset(l.bg, ['image'], 900000), font: FONTS.includes(l.font) ? l.font : 'classic', fontFile: asset(l.fontFile, ['font'], 2000000), sounds };
+}
 
 function cleanCats(list, where) {
   let cats = (Array.isArray(list) ? list : []).slice(0, 6).map(c => ({
@@ -28,7 +55,7 @@ function cleanCats(list, where) {
     clues: (Array.isArray(c.clues) ? c.clues : []).slice(0, 5).map(q => ({
       v: clamp(Math.round(+q.v || 0), 0, 100000),
       q: str(q.q, 600), a: str(q.a, 300),
-      img: /^https?:\/\//i.test(q.img || '') ? str(q.img, 500) : '',
+      img: asset(q.img, ['image'], 600000), media: cleanMedia(q.media),
       dd: !!q.dd,
     })),
   }));
@@ -51,13 +78,16 @@ function cleanBoard(b) {
   const stages = toStages(b).map(s => {
     if (s && MINIGAMES[s.type]) return MINIGAMES[s.type].clean(s);
     const n = boards++;
-    return { type: 'board', name: str(s && s.name, 40) || BOARD_NAMES[n] || 'Round ' + (n + 1), cats: cleanCats(s && s.cats, 'Board ' + (n + 1)) };
+    return {
+      type: 'board', name: str(s && s.name, 40) || BOARD_NAMES[n] || 'Round ' + (n + 1), cats: cleanCats(s && s.cats, 'Board ' + (n + 1)),
+      penalty: whole(s.penalty, 0, 200, 100), ddMin: whole(s.ddMin, 0, 100000, 5), ddFloor: whole(s.ddFloor, 0, 1000000, null), // null: top clue value
+    };
   }).filter(Boolean);
   if (!stages.length) throw new Error('This game has nothing to play yet');
-  return { title: str(b.title, 60) || 'Jeopardy!', stages };
+  return { title: str(b.title, 60) || 'Jeopardy!', stages, rules: cleanRules(b.rules), look: cleanLook(b.look) };
 }
 
-const DEFAULT_SETTINGS = { buzzSecs: 10, answerSecs: 8, autoOpen: false, hideClue: false, theme: '#1c2fc4', songOnPlayers: false };
+const DEFAULT_SETTINGS = { buzzSecs: 10, answerSecs: 8, autoOpen: false, hideClue: false, theme: '#1c2fc4', songOnPlayers: false, lastCallSecs: 5 };
 // Times are in seconds; 0 means no limit. Anything missing or blank keeps its current value.
 function cleanSettings(s, prev) {
   s = s || {};
@@ -71,19 +101,67 @@ function cleanSettings(s, prev) {
     buzzSecs: secs(s.buzzSecs, prev.buzzSecs), answerSecs: secs(s.answerSecs, prev.answerSecs),
     autoOpen: flag(s.autoOpen, !!prev.autoOpen), hideClue: flag(s.hideClue, !!prev.hideClue),
     songOnPlayers: flag(s.songOnPlayers, !!prev.songOnPlayers),
+    lastCallSecs: whole(s.lastCallSecs, 1, 120, prev.lastCallSecs || 5),
     theme: /^#[0-9a-f]{6}$/i.test(s.theme) ? s.theme.toLowerCase() : prev.theme || DEFAULT_SETTINGS.theme,
   };
+}
+
+/* ---------- scores, teams, media ---------- */
+const rulesOf = r => r.board.rules || {};
+const teamMode = r => (rulesOf(r).teams || []).length > 1;
+// Every score change in play goes through here. Returns what was really applied.
+function addScore(room, p, amount) {
+  if (!p) return 0;
+  const before = p.score;
+  p.score += amount;
+  if (rulesOf(room).negative === false) p.score = Math.max(Math.min(before, 0), p.score);
+  return p.score - before;
+}
+// A team counts as connected while any of its people are
+function refreshTeams(room) {
+  for (const t of room.players.values()) {
+    const here = [...room.members.values()].find(x => x.team === t.id && x.conn);
+    t.conn = here ? here.conn : null;
+  }
+}
+const buzzerOf = r => (r.mini ? r.mini.buzzer : r.cur && r.cur.buzzer);
+// Sound or video attached to a clue: playing flag plus how far it has got
+function playMedia(cur) { if (cur && cur.media && !cur.media.playing) { cur.media.playing = true; cur.media.since = Date.now(); } }
+function pauseMedia(cur) {
+  const m = cur && cur.media;
+  if (m && m.playing) { m.playedMs += Date.now() - m.since; m.playing = false; }
+}
+// Files uploaded into the game are sent once and then referred to by key
+const ref = (key, src) => (!src ? null : src.startsWith('data:') ? { key } : { url: src });
+const clueKey = (r, part) => [r.code, 'c', r.stage, r.cur.c, r.cur.r, part].join('-');
+function lookRefs(room) {
+  const look = room.board.look || {}, key = name => room.code + '-look-' + name;
+  return {
+    bg: ref(key('bg'), look.bg), font: look.font || 'classic', fontFile: ref(key('font'), look.fontFile),
+    sounds: Object.fromEntries(SOUNDS.map(n => [n, ref(key(n), look.sounds && look.sounds[n])])),
+  };
+}
+// Keys of the files on screen right now
+function onScreen(room) {
+  const keys = new Set(), cur = room.cur;
+  if (cur && cur.state !== 'wager') { keys.add(clueKey(room, 'img')); if (cur.media) keys.add(clueKey(room, 'media')); }
+  const mini = room.mini && MINIGAMES[room.phase];
+  if (mini && mini.assets) mini.assets(room).forEach(a => keys.add(a.key));
+  return keys;
 }
 
 /* ---------- state views ---------- */
 const stageOf = r => r.board.stages[r.stage];
 const boardOf = r => (stageOf(r).type === 'board' ? stageOf(r) : { cats: [] });
-const stageInfo = s => ({ type: s.type, name: s.type === 'board' ? s.name : MINIGAMES[s.type].name });
+const stageInfo = s => ({ type: s.type, name: s.type === 'board' ? s.name : MINIGAMES[s.type].label ? MINIGAMES[s.type].label(s) : MINIGAMES[s.type].name });
 const maxClue = r => Math.max(0, ...boardOf(r).cats.flatMap(c => c.clues.map(q => q.v)));
-const ddMax = (r, pid) => Math.max(5, (r.players.get(pid) || { score: 0 }).score, maxClue(r));
-const finalMax = (r, pid) => Math.max(0, (r.players.get(pid) || { score: 0 }).score);
+const scoreOf = (r, pid) => (r.players.get(pid) || { score: 0 }).score;
+const ddMin = r => boardOf(r).ddMin ?? 5;
+const ddMax = (r, pid) => Math.max(ddMin(r), scoreOf(r, pid), boardOf(r).ddFloor ?? maxClue(r));
+const finalMax = (r, pid) => Math.max(0, scoreOf(r, pid), stageOf(r).floor || 0);
+const penaltyOf = (r, value) => Math.round((value * (boardOf(r).penalty ?? 100)) / 100);
 
-function view(room, role, pid) {
+function view(room, role, pid, conn) {
   const host = role === 'host';
   const stages = room.board.stages, board = boardOf(room), next = stages[room.stage + 1];
   const v = {
@@ -97,10 +175,21 @@ function view(room, role, pid) {
     cats: board.cats.map(c => ({ name: c.name, vals: c.clues.map(q => q.v) })),
     used: [...room.used],
     control: room.control,
-    players: [...room.players.values()].map(p => ({ id: p.id, name: p.name, score: p.score, connected: !!p.conn })),
+    players: [...room.players.values()].map(p => ({ id: p.id, name: p.name, score: p.score, connected: !!p.conn, by: p.by })),
     cur: null, final: null,
+    rules: { playersPick: !!rulesOf(room).playersPick }, look: lookRefs(room),
   };
+  if (teamMode(room)) {
+    v.teams = true;
+    v.members = [...room.members.values()].map(x => ({ id: x.id, name: x.name, team: x.team, connected: !!x.conn }));
+    if (conn && conn.member) v.me = v.members.find(x => x.id === conn.member) || null;
+  }
   if (opts.extendView) opts.extendView(v, host);
+  if (conn) v.load = loaded(conn);
+  if (host) {
+    const who = c => (c.role === 'display' ? 'TV display' : (c.member ? room.members.get(c.member) : room.players.get(c.pid) || {}).name);
+    v.loading = [...room.conns].filter(c => c.role !== 'host' && loaded(c) < 100).map(c => ({ name: who(c), pct: loaded(c) }));
+  }
   const mini = MINIGAMES[stageOf(room).type];
   if (room.mini && mini && mini.view) mini.view(room, v, role, pid);
   if (host) v.ddKeys = board.cats.flatMap((c, ci) => c.clues.map((q, ri) => (q.dd ? ci + ',' + ri : null))).filter(Boolean);
@@ -110,20 +199,23 @@ function view(room, role, pid) {
     const hide = !host && (cur.state === 'wager' || buzzHidden);
     v.cur = {
       c: cur.c, r: cur.r, v: cur.v, dd: cur.dd, state: cur.state, buzzer: cur.buzzer, tried: cur.tried,
-      deadline: cur.deadline, total: cur.total, hidden: buzzHidden, wager: cur.wager, result: cur.result, lastWrong: cur.lastWrong,
-      q: hide ? '' : cur.q, img: hide ? '' : cur.img,
+      deadline: cur.deadline, total: cur.total, countdown: cur.state === 'open' && !!cur.countdown, hidden: buzzHidden, wager: cur.wager, result: cur.result, lastWrong: cur.lastWrong,
+      q: hide ? '' : cur.q, img: hide ? null : ref(clueKey(room, 'img'), cur.img),
+      media: hide || !cur.media ? null : { type: cur.media.type, ...ref(clueKey(room, 'media'), cur.media.src), playing: cur.media.playing, since: cur.media.since, playedMs: cur.media.playedMs },
       a: host || cur.state === 'answer' ? cur.a : undefined,
       maxWager: cur.dd ? ddMax(room, room.control) : 0,
+      minWager: cur.dd ? ddMin(room) : 0,
+      penalty: cur.dd ? cur.wager : penaltyOf(room, cur.v),
     };
   }
   const f = room.final;
   if (f) {
     const showQ = room.phase !== 'final_wager';
-    const revealPhase = room.phase === 'final_reveal' || room.phase === 'over';
     v.final = {
       cat: stageOf(room).cat,
       q: showQ ? stageOf(room).q : '',
-      a: host || revealPhase ? stageOf(room).a : undefined,
+      a: host || f.showAnswer ? stageOf(room).a : undefined,
+      shown: !!f.showAnswer,
       wagered: Object.keys(f.wagers), answered: Object.keys(f.answers),
       revealed: f.revealed,
       myMax: pid ? finalMax(room, pid) : 0,
@@ -135,9 +227,80 @@ function view(room, role, pid) {
   return v;
 }
 
+/* ---------- pre-loading ----------
+   Every uploaded file is sent to each device as soon as it connects, long before it is needed.
+   Only a few pieces are in flight at once, so game messages are never stuck behind a big file. */
+const PIECE = 16000, WINDOW = 16;
+const manifests = new WeakMap(); // kept outside the room so it isn't saved with it
+function manifest(room) {
+  const known = manifests.get(room);
+  if (known && known.code === room.code) return known.items;
+  const items = [], seen = new Set();
+  const add = (key, src, media) => {
+    if (!src) return;
+    if (src.startsWith('data:')) items.push({ key, data: src, media });
+    else if (!media && !seen.has(src)) { seen.add(src); items.push({ key: src, url: src }); } // web pictures are fetched early too
+  };
+  const look = room.board.look || {}, lookKey = name => room.code + '-look-' + name;
+  add(lookKey('bg'), look.bg); add(lookKey('font'), look.fontFile);
+  for (const n of SOUNDS) if (look.sounds && (look.sounds[n] || '').startsWith('data:')) add(lookKey(n), look.sounds[n]);
+  room.board.stages.forEach((s, si) => {
+    if (s.type === 'board') {
+      s.cats.forEach((cat, c) => cat.clues.forEach((q, r) => {
+        add([room.code, 'c', si, c, r, 'img'].join('-'), q.img);
+        if (q.media) add([room.code, 'c', si, c, r, 'media'].join('-'), q.media.src, true);
+      }));
+    } else if (MINIGAMES[s.type].files) MINIGAMES[s.type].files(room, s, si, add);
+  });
+  manifests.set(room, { code: room.code, items });
+  return items;
+}
+// Queue whatever this device still needs; anything on screen right now jumps the line
+function feed(room, c, urgent) {
+  if (!c.has) c.has = new Set();
+  if (!c.queue) { c.queue = []; c.inflight = 0; c.total = 0; c.sent = 0; }
+  for (const item of manifest(room)) {
+    // clue sound/video only goes to phones when they are meant to play it
+    if (c.has.has(item.key) || (item.media && c.role === 'player' && !room.settings.songOnPlayers)) continue;
+    c.has.add(item.key);
+    c.queue.push({ item, at: 0 });
+    if (item.data) c.total += item.data.length;
+  }
+  if (urgent.size) c.queue.sort((a, b) => urgent.has(b.item.key) - urgent.has(a.item.key));
+  pump(c);
+}
+function pump(c) {
+  while (c.queue.length && c.inflight < WINDOW) {
+    const job = c.queue[0], { key, data, url } = job.item;
+    if (url) { c.send({ t: 'preload', url }); c.queue.shift(); continue; }
+    const n = Math.ceil(data.length / PIECE), piece = data.slice(job.at * PIECE, (job.at + 1) * PIECE);
+    c.inflight++; c.sent += piece.length;
+    const i = job.at++;
+    if (job.at >= n) c.queue.shift();
+    c.send({ t: 'img', key, i, n, data: piece });
+  }
+}
+// How much of the game a device has, 0 to 100
+const loaded = c => (!c.queue || (!c.queue.length && !c.inflight) || !c.total ? 100 : Math.min(99, Math.floor((c.sent / c.total) * 100)));
+function sendState(room, c) { c.send({ t: 'state', s: view(room, c.role, c.pid, c) }); }
+function acknowledged(c) {
+  const room = c.room;
+  if (!room || !c.queue) return;
+  c.inflight = Math.max(0, c.inflight - 1);
+  pump(c);
+  // tell the host (and that device) about progress now and then, not for every piece
+  const now = loaded(c), step = now === 100 ? 100 : Math.floor(now / 10);
+  if (step === c.reported) return;
+  c.reported = step;
+  for (const other of room.conns) if (other === c || other.role === 'host') sendState(room, other);
+}
+
 function push(room) {
   room.lastActive = Date.now();
-  for (const c of room.conns) c.send({ t: 'state', s: view(room, c.role, c.pid) });
+  const urgent = onScreen(room);
+  // queue for everyone first, so the host's view already knows who is still loading
+  for (const c of room.conns) feed(room, c, urgent);
+  for (const c of room.conns) sendState(room, c);
   if (opts.onChange) opts.onChange(room);
 }
 
@@ -146,6 +309,7 @@ function reveal(room, result) {
   const cur = room.cur;
   clearTimeout(room.timer);
   cur.state = 'answer'; cur.result = result; cur.deadline = 0;
+  pauseMedia(cur);
   room.used.add(cur.c + ',' + cur.r);
 }
 
@@ -158,12 +322,17 @@ function startClock(cur, secs) {
 function openBuzz(room) {
   const cur = room.cur;
   clearTimeout(room.timer);
-  cur.state = 'open'; cur.buzzer = null;
+  cur.state = 'open'; cur.buzzer = null; cur.countdown = false;
+  playMedia(cur);
   startClock(cur, room.settings.buzzSecs);
-  if (!cur.deadline) return;
+  if (cur.deadline) revealAtDeadline(room);
+}
+
+function revealAtDeadline(room) {
+  clearTimeout(room.timer);
   room.timer = setTimeout(() => {
     if (room.cur && room.cur.state === 'open') { reveal(room, 'none'); push(room); }
-  }, cur.total + 50);
+  }, Math.max(0, room.cur.deadline - Date.now()) + 50);
 }
 
 function doBuzz(room, pid) {
@@ -171,6 +340,26 @@ function doBuzz(room, pid) {
   if (!cur || cur.state !== 'open' || cur.tried.includes(pid) || !room.players.has(pid)) return;
   clearTimeout(room.timer);
   cur.state = 'buzzed'; cur.buzzer = pid;
+  pauseMedia(cur);
+  startClock(cur, room.settings.answerSecs);
+}
+
+function pickClue(room, c, r) {
+  if (room.phase !== 'board') return;
+  const cat = boardOf(room).cats[c], q = cat && cat.clues[r];
+  if (!q || room.used.has(c + ',' + r)) return;
+  room.cur = { c, r, v: q.v, q: q.q, a: q.a, img: q.img, dd: q.dd, state: q.dd ? 'wager' : 'reading', buzzer: null, tried: [], deadline: 0, wager: 0, result: null, lastWrong: null,
+    media: q.media ? { ...q.media, playing: false, playedMs: 0, since: 0 } : null };
+  if (q.dd && !room.control) { const ps = [...room.players.values()]; if (ps.length) room.control = ps[0].id; }
+  room.phase = 'clue';
+  if (!q.dd) playMedia(room.cur);
+  if (room.settings.autoOpen && !q.dd) openBuzz(room);
+}
+function placeWager(room, amount, pid) {
+  const cur = room.cur;
+  cur.wager = clamp(amount, ddMin(room), ddMax(room, room.control));
+  cur.state = 'buzzed'; cur.buzzer = pid;
+  playMedia(cur);
   startClock(cur, room.settings.answerSecs);
 }
 
@@ -178,14 +367,14 @@ function doBuzz(room, pid) {
 // Every kind of minigame. A new one goes here: start() sets room.phase,
 // and it calls nextStage() when it is over.
 const MINIGAMES = {
-  ...createMinigames({ clamp, str, push, nextStage }),
+  ...createMinigames({ clamp, str, push, nextStage, addScore }),
   final: {
     name: 'Final Jeopardy',
-    clean: s => (str(s.q, 600).trim() ? { type: 'final', cat: str(s.cat, 40), q: str(s.q, 600), a: str(s.a, 300) } : null),
+    clean: s => (str(s.q, 600).trim() ? { type: 'final', cat: str(s.cat, 40), q: str(s.q, 600), a: str(s.a, 300), floor: whole(s.floor, 0, 1000000, 0) } : null),
     start(room) {
       room.phase = 'final_wager';
-      room.final = { wagers: {}, answers: {}, revealed: {} };
-      for (const p of room.players.values()) if (p.score <= 0) room.final.wagers[p.id] = 0;
+      room.final = { wagers: {}, answers: {}, revealed: {}, showAnswer: false };
+      for (const p of room.players.values()) if (finalMax(room, p.id) === 0) room.final.wagers[p.id] = 0;
     },
   },
 };
@@ -212,27 +401,42 @@ function hostMsg(room, m) {
     case 'start':
       if (room.phase !== 'lobby') return;
       enterStage(room);
-      if (!room.control) { const ps = [...room.players.values()]; if (ps.length) room.control = ps[Math.floor(Math.random() * ps.length)].id; }
+      if (!room.control) {
+        const all = [...room.players.values()], here = all.filter(p => p.conn), ps = here.length ? here : all;
+        if (ps.length) room.control = ps[Math.floor(Math.random() * ps.length)].id;
+      }
       break;
-    case 'pick': {
-      if (room.phase !== 'board') return;
-      const c = +m.c, r = +m.r, cat = boardOf(room).cats[c], q = cat && cat.clues[r];
-      if (!q || room.used.has(c + ',' + r)) return;
-      room.cur = { c, r, v: q.v, q: q.q, a: q.a, img: q.img, dd: q.dd, state: q.dd ? 'wager' : 'reading', buzzer: null, tried: [], deadline: 0, wager: 0, result: null, lastWrong: null };
-      if (q.dd && !room.control) { const ps = [...room.players.values()]; if (ps.length) room.control = ps[0].id; }
-      room.phase = 'clue';
-      if (room.settings.autoOpen && !q.dd) openBuzz(room);
+    case 'pick': pickClue(room, +m.c, +m.r); break;
+    case 'media:play': if (cur && cur.media && cur.state !== 'wager') { if (m.restart) { cur.media.playing = false; cur.media.playedMs = 0; } playMedia(cur); } break;
+    case 'media:pause': pauseMedia(cur); break;
+    case 'open': if (cur && cur.state === 'reading' && !cur.dd) openBuzz(room); break;
+    case 'moveMember': {
+      const x = room.members.get(m.mid), teams = [...room.players.keys()];
+      if (!x || !teamMode(room)) return;
+      x.team = teams[(teams.indexOf(x.team) + 1) % teams.length];
+      if (x.conn) x.conn.pid = x.team;
+      refreshTeams(room);
       break;
     }
-    case 'open': if (cur && cur.state === 'reading' && !cur.dd) openBuzz(room); break;
-    case 'lock': if (cur && cur.state === 'open') { clearTimeout(room.timer); cur.state = 'reading'; cur.deadline = 0; } break;
+    case 'kickMember': {
+      const x = room.members.get(m.mid);
+      if (!x) return;
+      if (x.conn) { x.conn.send({ t: 'kicked' }); x.conn.close(); }
+      room.members.delete(m.mid);
+      refreshTeams(room);
+      break;
+    }
+    case 'lock': if (cur && cur.state === 'open') { clearTimeout(room.timer); cur.state = 'reading'; cur.deadline = 0; cur.countdown = false; } break;
+    case 'countdown':
+      if (!cur || cur.state !== 'open' || cur.countdown) return;
+      cur.countdown = true;
+      startClock(cur, room.settings.lastCallSecs || 5);
+      revealAtDeadline(room);
+      break;
     case 'buzzFor': if (cur && cur.state === 'open') doBuzz(room, m.pid); break;
     case 'wager': {
       if (!cur || cur.state !== 'wager') return;
-      const p = room.players.get(room.control);
-      cur.wager = clamp(Math.round(+m.amount || 0), 5, ddMax(room, room.control));
-      cur.state = 'buzzed'; cur.buzzer = p ? p.id : null;
-      startClock(cur, room.settings.answerSecs);
+      placeWager(room, Math.round(+m.amount || 0), room.players.has(room.control) ? room.control : null);
       break;
     }
     case 'judge': {
@@ -240,10 +444,10 @@ function hostMsg(room, m) {
       const p = room.players.get(cur.buzzer);
       const amt = cur.dd ? cur.wager : cur.v;
       if (m.correct) {
-        if (p) { p.score += amt; room.control = p.id; }
+        if (p) { addScore(room, p, amt); room.control = p.id; }
         reveal(room, 'correct');
       } else {
-        if (p) p.score -= amt;
+        addScore(room, p, -(cur.dd ? cur.wager : penaltyOf(room, cur.v)));
         cur.lastWrong = cur.buzzer;
         if (cur.buzzer) cur.tried.push(cur.buzzer);
         const left = [...room.players.values()].filter(x => x.conn && !cur.tried.includes(x.id));
@@ -256,7 +460,7 @@ function hostMsg(room, m) {
     case 'adjust': { const p = room.players.get(m.pid); if (p) p.score += clamp(Math.round(+m.delta || 0), -100000, 100000); break; }
     case 'setControl': if (room.players.has(m.pid)) room.control = m.pid; break;
     case 'kick': {
-      const p = room.players.get(m.pid);
+      const p = !teamMode(room) && room.players.get(m.pid);
       if (p) { if (p.conn) { p.conn.send({ t: 'kicked' }); p.conn.close(); } room.players.delete(m.pid); if (room.control === m.pid) room.control = null;
         if (room.mini && MINIGAMES[room.phase].kicked) MINIGAMES[room.phase].kicked(room, m.pid); }
       break;
@@ -274,6 +478,7 @@ function hostMsg(room, m) {
       room.phase = 'final_clue';
       break;
     case 'finalReveal': if (room.phase === 'final_clue') room.phase = 'final_reveal'; break;
+    case 'finalAnswer': if (room.phase === 'final_reveal') room.final.showAnswer = true; break;
     case 'finalShow': {
       if (room.phase !== 'final_reveal' || !room.players.has(m.pid)) return;
       const f = room.final;
@@ -284,14 +489,14 @@ function hostMsg(room, m) {
       const f = room.final, rv = f && f.revealed[m.pid], p = room.players.get(m.pid);
       if (!rv || rv.correct !== null || !p) return;
       rv.correct = !!m.correct;
-      p.score += m.correct ? rv.wager : -rv.wager;
+      addScore(room, p, m.correct ? rv.wager : -rv.wager);
       break;
     }
     case 'end': if (room.phase.startsWith('final')) nextStage(room); break;
     case 'restart': {
       clearTimeout(room.timer);
       room.used.clear(); room.cur = null; room.final = null; room.mini = null; room.phase = 'lobby'; room.stage = 0;
-      for (const p of room.players.values()) p.score = 0;
+      for (const p of room.players.values()) p.score = rulesOf(room).startScore || 0;
       break;
     }
     default: return;
@@ -300,17 +505,28 @@ function hostMsg(room, m) {
 }
 
 function playerMsg(room, conn, m) {
-  const pid = conn.pid, cur = room.cur;
-  if (room.mini) { MINIGAMES[room.phase].player(room, pid, m); return push(room); }
+  const pid = conn.pid, cur = room.cur, person = conn.member && room.members.get(conn.member);
+  if (m.t === 'team') { // switch teams before the game starts
+    if (!person || room.phase !== 'lobby' || !room.players.has(m.team)) return;
+    person.team = conn.pid = m.team;
+    refreshTeams(room);
+    return push(room);
+  }
+  // remember which teammate hit the buzzer
+  const before = buzzerOf(room);
+  const note = () => { if (person && buzzerOf(room) === pid && before !== pid) room.players.get(pid).by = person.name; };
+  if (room.mini) { MINIGAMES[room.phase].player(room, pid, m); note(); return push(room); }
   switch (m.t) {
-    case 'buzz': doBuzz(room, pid); break;
+    case 'buzz': doBuzz(room, pid); note(); break;
+    case 'pick':
+      if (!rulesOf(room).playersPick || pid !== room.control) return;
+      pickClue(room, +m.c, +m.r);
+      break;
     case 'wager': {
       const amt = Math.round(+m.amount);
       if (!Number.isFinite(amt)) return;
       if (cur && cur.state === 'wager' && room.phase === 'clue' && pid === room.control) {
-        cur.wager = clamp(amt, 5, ddMax(room, pid));
-        cur.state = 'buzzed'; cur.buzzer = pid;
-        startClock(cur, room.settings.answerSecs);
+        placeWager(room, amt, pid);
       } else if (room.phase === 'final_wager' && room.final.wagers[pid] == null) {
         room.final.wagers[pid] = clamp(amt, 0, finalMax(room, pid));
       } else return;
@@ -328,6 +544,7 @@ function playerMsg(room, conn, m) {
 /* ---------- connections ---------- */
 function onMessage(conn, m) {
   if (!m || typeof m.t !== 'string') return;
+  if (m.t === 'ack') return acknowledged(conn); // a piece of a file arrived
   if (!conn.room) {
     // Handshake messages
     if (m.t.startsWith('host:') && !conn.local) {
@@ -338,9 +555,10 @@ function onMessage(conn, m) {
       try { board = cleanBoard(m.board); } catch (e) { return conn.send({ t: 'err', m: e.message }); }
       const room = {
         code: newCode(), hostToken: rid(), board, settings: cleanSettings(m.settings, DEFAULT_SETTINGS),
-        players: new Map(), used: new Set(), stage: 0, phase: 'lobby', control: null, cur: null, final: null, mini: null,
+        players: new Map(), members: new Map(), used: new Set(), stage: 0, phase: 'lobby', control: null, cur: null, final: null, mini: null,
         conns: new Set(), timer: null, lastActive: Date.now(),
       };
+      board.rules.teams.forEach((name, i) => room.players.set('team' + i, { id: 'team' + i, name, score: board.rules.startScore, token: null, conn: null }));
       rooms.set(room.code, room);
       attach(room, conn, 'host');
       conn.send({ t: 'hello', role: 'host', code: room.code, token: room.hostToken });
@@ -350,13 +568,36 @@ function onMessage(conn, m) {
     if (!room) return conn.send({ t: 'err', m: 'Game not found. Check the code.', fatal: true });
     if (m.t === 'host:resume') {
       if (m.token !== room.hostToken) return conn.send({ t: 'err', m: 'Not your game.', fatal: true });
-      attach(room, conn, 'host');
+      attach(room, conn, 'host', null, m.have);
       conn.send({ t: 'hello', role: 'host', code: room.code, token: room.hostToken });
       return push(room);
     }
     if (m.t === 'display') {
-      attach(room, conn, 'display');
+      attach(room, conn, 'display', null, m.have);
       conn.send({ t: 'hello', role: 'display', code: room.code });
+      return push(room);
+    }
+    if (m.t === 'join' && teamMode(room)) {
+      // Everyone joins a team; the team is the "player" that buzzes and scores
+      let x = [...room.members.values()].find(y => y.token === m.token);
+      if (x) {
+        if (x.conn && x.conn !== conn) { x.conn.pid = null; x.conn.member = null; x.conn.close(); room.conns.delete(x.conn); }
+      } else {
+        const name = str(m.name, 20).trim();
+        if (!name) return conn.send({ t: 'err', m: 'Enter a name.' });
+        if ([...room.members.values()].some(y => y.name.toLowerCase() === name.toLowerCase())) return conn.send({ t: 'err', m: 'That name is taken.' });
+        if (room.members.size >= 40) return conn.send({ t: 'err', m: 'Game is full.' });
+        const size = id => [...room.members.values()].filter(y => y.team === id).length;
+        const team = [...room.players.keys()].reduce((a, b) => (size(b) < size(a) ? b : a));
+        x = { id: rid().slice(0, 6), name, token: rid(), team, conn: null };
+        room.members.set(x.id, x);
+      }
+      x.conn = conn;
+      conn.member = x.id;
+      attach(room, conn, 'player', x.team, m.have);
+      refreshTeams(room);
+      if (!room.control && room.phase !== 'lobby') room.control = x.team;
+      conn.send({ t: 'hello', role: 'player', code: room.code, pid: x.team, token: x.token });
       return push(room);
     }
     if (m.t === 'join') {
@@ -368,12 +609,12 @@ function onMessage(conn, m) {
         if (!name) return conn.send({ t: 'err', m: 'Enter a name.' });
         if ([...room.players.values()].some(x => x.name.toLowerCase() === name.toLowerCase())) return conn.send({ t: 'err', m: 'That name is taken.' });
         if (room.players.size >= 30) return conn.send({ t: 'err', m: 'Game is full.' });
-        p = { id: rid().slice(0, 6), name, token: rid(), score: 0, conn: null };
+        p = { id: rid().slice(0, 6), name, token: rid(), score: rulesOf(room).startScore || 0, conn: null };
         room.players.set(p.id, p);
         if (!room.control && room.phase !== 'lobby') room.control = p.id;
       }
       p.conn = conn;
-      attach(room, conn, 'player', p.id);
+      attach(room, conn, 'player', p.id, m.have);
       conn.send({ t: 'hello', role: 'player', code: room.code, pid: p.id, token: p.token });
       return push(room);
     }
@@ -385,8 +626,9 @@ function onMessage(conn, m) {
   else if (conn.role === 'player') playerMsg(room, conn, m);
 }
 
-function attach(room, conn, role, pid) {
+function attach(room, conn, role, pid, have) {
   conn.room = room; conn.role = role; conn.pid = pid || null;
+  if (Array.isArray(have)) conn.has = new Set(have.filter(k => typeof k === 'string').slice(0, 2000));
   room.conns.add(conn);
 }
 
@@ -394,7 +636,11 @@ function onClose(conn) {
   const room = conn.room;
   if (!room) return;
   room.conns.delete(conn);
-  if (conn.role === 'player' && conn.pid) {
+  if (conn.role === 'player' && conn.member) {
+    const x = room.members.get(conn.member);
+    if (x && x.conn === conn) x.conn = null;
+    refreshTeams(room);
+  } else if (conn.role === 'player' && conn.pid) {
     const p = room.players.get(conn.pid);
     if (p && p.conn === conn) p.conn = null;
   }
@@ -410,12 +656,14 @@ function sweep() {
 function snapshot(code) {
   const r = rooms.get(code);
   if (!r) return null;
-  const { conns, timer, players, used, ...rest } = r;
-  return { ...rest, used: [...used], players: [...players.values()].map(({ conn, ...p }) => p) };
+  const { conns, timer, players, members, used, ...rest } = r;
+  const plain = map => [...map.values()].map(({ conn, ...p }) => p);
+  return { ...rest, used: [...used], players: plain(players), members: plain(members) };
 }
 function restore(data) {
   if (!data || !data.code || rooms.has(data.code)) return;
-  const room = { ...data, used: new Set(data.used), players: new Map(data.players.map(p => [p.id, { ...p, conn: null }])), conns: new Set(), timer: null };
+  const load = list => new Map((list || []).map(p => [p.id, { ...p, conn: null }]));
+  const room = { ...data, used: new Set(data.used), players: load(data.players), members: load(data.members), conns: new Set(), timer: null };
   if (!room.board.stages) { // saved by an older version
     room.board = cleanBoard(room.board);
     room.stage = String(room.phase).startsWith('final') ? Math.min(1, room.board.stages.length - 1) : 0;
@@ -424,9 +672,7 @@ function restore(data) {
   rooms.set(room.code, room);
   if (room.mini && MINIGAMES[room.phase].restore) MINIGAMES[room.phase].restore(room);
   const cur = room.cur;
-  if (cur && cur.state === 'open' && cur.deadline) {
-    room.timer = setTimeout(() => { if (room.cur && room.cur.state === 'open') { reveal(room, 'none'); push(room); } }, Math.max(0, cur.deadline - Date.now()) + 50);
-  }
+  if (cur && cur.state === 'open' && cur.deadline) revealAtDeadline(room);
 }
 // Move a room to another code (used when a code is already taken on the signaling service)
 function recode(code) {

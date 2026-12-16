@@ -6,7 +6,11 @@
   const btn = (cls, h, label, attrs) => `<button class="${cls}" data-h="${h}" ${attrs || ''}>${label}</button>`;
   const big = (icon, text) => `<div class="msg"><div class="dd">${icon}</div><br>${text}</div>`;
 
+  const buzzBeep = () => { UI.beep(880, 0.12, 'square', 0.1); UI.beep(1175, 0.2, 'square', 0.1, 0.1); };
+  const rightBeep = () => { UI.beep(784, 0.15, 'triangle'); UI.beep(1047, 0.3, 'triangle', 0.12, 0.13); };
   const signed = n => (n > 0 ? '+' : '') + money(n);
+  const costs = n => (n ? `A wrong one costs ${money(n)}` : 'No penalty for a wrong one');
+  const minus = n => (n ? ` −${money(n)}` : '');
 
   /* ---------------- Guess the Song ---------------- */
   const song = {
@@ -15,7 +19,7 @@
       let h = `<div class="clue"><div class="meta">Guess the Song — ${g.index + 1} of ${g.count} · ${money(g.points)}</div>`;
       if (g.state === 'ready') h += '<div class="dd">🎵</div><div class="status muted">Get ready to listen…</div>';
       else if (g.state === 'listening') h += eq + `<div class="status open">${g.mode === 'buzz' ? 'BUZZ IN WHEN YOU KNOW IT' : 'Listen carefully…'}</div>` + timer(g.deadline, g.total);
-      else if (g.state === 'buzzed') h += `<div class="status gold">${esc(name(s, g.buzzer))} buzzed in!</div>`;
+      else if (g.state === 'buzzed') h += `<div class="status gold">${esc(UI.who(s, g.buzzer))} buzzed in!</div>`;
       else if (g.state === 'guessing') h += `<div class="status gold">Type your guess! (${g.answered.length} of ${s.players.length} in)</div>`;
       else {
         h += `<div class="ans">${esc(g.answer || '—')}</div>`;
@@ -47,7 +51,7 @@
       }
       if (g.mode === 'buzz') {
         if (g.state === 'listening') return head + (tried ? tile('', 'LOCKED OUT', 'You already tried this one') : '<button class="buzz go" data-buzz>BUZZ!</button>');
-        if (g.state === 'buzzed') return head + (g.buzzer === me.id ? tile('me', 'YOU’RE UP!', `Say your answer. A wrong one costs ${money(g.points)}`) : tile('them', esc(name(s, g.buzzer)) + ' buzzed in'));
+        if (g.state === 'buzzed') return head + (g.buzzer === me.id ? tile('me', 'YOU’RE UP!', `Say your answer. ${costs(g.penalty)}`) : tile('them', esc(UI.who(s, g.buzzer)) + ' buzzed in'));
         return head + tile('', 'WAIT…', tried ? 'You already tried' : 'The song is about to play');
       }
       if (g.state === 'guessing') {
@@ -64,15 +68,15 @@
       const last = g.index + 1 >= g.count;
       if (g.state === 'ready') return err + clip + btn('primary', 'song:play', (g.playedMs ? '▶ Resume song' : '▶ Play song') + ' <kbd>Space</kbd>') + btn('ghost', 'song:reveal', 'Skip / reveal');
       if (g.state === 'listening') return err + btn('ghost', 'song:stop', g.mode === 'guess' ? '⏹ Stop and take guesses' : '⏹ Pause') + btn('ghost', 'song:reveal', 'Reveal answer');
-      if (cur.state === 'buzzed') return err + btn('good', 'song:judge', '✔ Correct <kbd>Y</kbd>', 'data-correct="1"') + btn('bad', 'song:judge', `✘ Incorrect −${money(g.points)} <kbd>N</kbd>`, 'data-correct="0"') + btn('ghost', 'song:reveal', 'Skip / reveal');
+      if (cur.state === 'buzzed') return err + btn('good', 'song:judge', '✔ Correct <kbd>Y</kbd>', 'data-correct="1"') + btn('bad', 'song:judge', `✘ Incorrect${minus(g.penalty)} <kbd>N</kbd>`, 'data-correct="0"') + btn('ghost', 'song:reveal', 'Skip / reveal');
       if (g.state === 'guessing') return err + clip + btn('ghost', 'song:play', '↻ Replay clip') + btn('primary', 'song:reveal', 'Reveal answer');
       return err + (g.playing ? btn('ghost', 'song:stop', '⏹ Stop music') : btn('ghost', 'song:play', '▶ Play it again')) +
         btn('primary', 'song:next', (last ? h.nextLabel(s, 'Continue to ') : 'Next song ▶') + ' <kbd>Space</kbd>');
     },
     sfx(a, b) {
       if (!a || !b.song || a.phase !== b.phase || a.song.state === b.song.state) return;
-      if (b.song.state === 'buzzed') { UI.beep(880, 0.12, 'square', 0.1); UI.beep(1175, 0.2, 'square', 0.1, 0.1); }
-      else if (b.song.state === 'answer' && b.song.correct.length) { UI.beep(784, 0.15, 'triangle'); UI.beep(1047, 0.3, 'triangle', 0.12, 0.13); }
+      if (b.song.state === 'buzzed') UI.cue('buzz', buzzBeep);
+      else if (b.song.state === 'answer' && b.song.correct.length) UI.cue('correct', rightBeep);
     },
   };
 
@@ -154,12 +158,80 @@
     },
     sfx(a, b) {
       if (!a || !b.money || a.phase !== b.phase) return;
-      if (b.money.dups > a.money.dups) UI.beep(130, 0.5, 'sawtooth', 0.15);
+      if (b.money.dups > a.money.dups) UI.cue('wrong', () => UI.beep(130, 0.5, 'sawtooth', 0.15));
       const shown = x => (x.money.board ? x.money.board.reduce((n, r) => n + r.cells.filter(c => c.points !== null).length, 0) : 0);
       const sum = x => Object.values(x.money.totals).reduce((n, v) => n + v, 0);
-      if (shown(b) > shown(a)) { if (sum(b) > sum(a)) { UI.beep(988, 0.12, 'triangle'); UI.beep(1319, 0.3, 'triangle', 0.12, 0.1); } else UI.beep(150, 0.4, 'sawtooth', 0.1); }
+      if (shown(b) > shown(a)) {
+        if (sum(b) > sum(a)) UI.cue('correct', () => { UI.beep(988, 0.12, 'triangle'); UI.beep(1319, 0.3, 'triangle', 0.12, 0.1); });
+        else UI.cue('wrong', () => UI.beep(150, 0.4, 'sawtooth', 0.1));
+      }
     },
   };
 
-  UI.mini = { song, money: fastMoney };
+  /* ---------------- Guess the Blank ---------------- */
+  const pic = (image, cls) => `<img class="${cls}" alt="" data-img="${image.key}"${image.url ? ` src="${esc(image.url)}"` : ''}>`;
+  const pictures = g => (g.images.length
+    ? pic(g.images[g.images.length - 1], 'shot') + (g.images.length > 1 ? `<div class="shots">${g.images.slice(0, -1).map(i => pic(i, 'thumb')).join('')}</div>` : '')
+    : '<div class="dd">🖼️</div>');
+  const blank = {
+    stage(s) {
+      const g = s.blank, host = s.role === 'host';
+      let h = `<div class="clue"><div class="meta">${esc(g.title)} — ${g.index + 1} of ${g.count}${g.images.length ? ` · image ${g.shot + 1} of ${g.shots}` : ''} · ${money(g.value)}</div>` + pictures(g);
+      if (g.state === 'ready') h += '<div class="status muted">Get ready…</div>';
+      else if (g.state === 'showing') h += g.mode === 'buzz' ? '<div class="status open">BUZZ IN WHEN YOU KNOW IT</div>' : `<div class="status gold">Type your guess! (${g.answered.length} of ${s.players.length} in)</div>`;
+      else if (g.state === 'buzzed') h += `<div class="status gold">${esc(UI.who(s, g.buzzer))} buzzed in!</div>`;
+      else {
+        h += `<div class="ans">${esc(g.answer || '—')}</div>`;
+        h += g.correct.length ? `<span class="status open">✔ ${esc(g.correct.map(id => name(s, id)).join(', '))} got it!</span>` : '<span class="status muted">Nobody got it</span>';
+      }
+      if (host && g.state !== 'answer') h += `<div class="hostans"><small>Answer (host only)</small>${esc(g.answer || '(none entered)')}</div>`;
+      if (g.mode === 'guess' && (g.state === 'answer' || (host && g.state === 'showing'))) {
+        h += '<div class="results">' + s.players.map(p => {
+          const award = g.awards[p.id], text = g.guesses[p.id];
+          const who = `<div><b>${esc(p.name)}</b><br><span class="muted">${text ? '“' + esc(text) + '”' : 'no guess yet'}</span></div>`;
+          const cls = award > 0 ? 'ok' : award < 0 ? 'no' : '';
+          if (!host) return `<div class="res ${cls}">${who}<b>${award ? signed(award) : ''}</b></div>`;
+          const value = award ? Math.abs(award) : g.offer[p.id];
+          const pick = (points, style, label) => btn('small ' + (award === points ? style : 'ghost'), 'blank:award', label, `data-pid="${p.id}" data-points="${points}"`);
+          return `<div class="res ${cls}">${who}<div class="award">${pick(value, 'good', signed(value))}${pick(0, 'primary', 'No points')}${pick(-value, 'bad', signed(-value))}
+            <input id="bw-${g.index}-${p.id}" data-change="blank:award" data-pid="${p.id}" type="number" placeholder="Other" aria-label="Other amount for ${esc(p.name)}" value="${award === undefined ? '' : award}"></div></div>`;
+        }).join('') + '</div>';
+      }
+      return h + '</div>';
+    },
+    player(s, me) {
+      const g = s.blank, mine = g.awards[me.id], tried = g.tried.includes(me.id);
+      const head = `<div class="qbox"><small>${esc(g.title)} — ${g.index + 1} of ${g.count} · ${money(g.value)}</small>${g.images.length ? `Image ${g.shot + 1} of ${g.shots}` : 'Get ready'}</div>` +
+        (g.images.length ? `<div class="center">${pictures(g)}</div>` : '');
+      const tile = (cls, text, sub) => `<div class="buzz ${cls}" style="pointer-events:none">${text}${sub ? `<small>${sub}</small>` : ''}</div>`;
+      const result = mine ? `<div class="msg"><span class="status ${mine > 0 ? 'open' : 'bad'}">${mine > 0 ? '✔ You got it!' : '✘'} ${signed(mine)}</span></div>` : '';
+      if (g.state === 'answer') return head + `<div class="qbox" style="background:var(--panel2)"><small>Answer</small>${esc(g.answer || '—')}</div>` +
+        (result || `<div class="msg">${g.correct.length ? esc(g.correct.map(id => name(s, id)).join(', ')) + ' got it' : 'Nobody got it'}</div>`);
+      if (g.state === 'ready') return head + big('🖼️', 'The first image is coming…');
+      if (g.mode === 'buzz') {
+        if (g.state === 'buzzed') return head + (g.buzzer === me.id ? tile('me', 'YOU’RE UP!', `Say your answer. ${costs(g.penalty)}`) : tile('them', esc(UI.who(s, g.buzzer)) + ' buzzed in'));
+        return head + (tried ? tile('', 'LOCKED OUT', 'Wait for the next image') : '<button class="buzz go" data-buzz>BUZZ!</button>');
+      }
+      if (mine > 0) return head + result;
+      const id = `bg-${g.index}-${g.shot}`, sent = g.guesses[me.id];
+      return head + `<div class="card">${sent ? `<p class="muted" style="margin-top:0">Your last guess: “${esc(sent)}”</p>` : ''}<label for="${id}">Your guess</label><input id="${id}" data-enter="bguess" maxlength="200" autocomplete="off">
+        <button class="primary" style="width:100%;margin-top:.8em" data-act="bguess">Submit guess</button></div>`;
+    },
+    controls(s, h) {
+      const g = s.blank, more = g.shot + 1 < g.shots;
+      if (g.state === 'ready') return btn('primary', 'blank:show', '▶ Show first image <kbd>Space</kbd>') + btn('ghost', 'blank:reveal', 'Skip / reveal');
+      if (g.state === 'showing') return (more ? btn('primary', 'blank:next', 'Next image ▶ <kbd>Space</kbd>') : '') + btn(more ? 'ghost' : 'primary', 'blank:reveal', 'Reveal answer');
+      if (g.state === 'buzzed') return btn('good', 'blank:judge', `✔ Correct +${money(g.value)} <kbd>Y</kbd>`, 'data-correct="1"') + btn('bad', 'blank:judge', `✘ Incorrect${minus(g.penalty)} <kbd>N</kbd>`, 'data-correct="0"') + btn('ghost', 'blank:reveal', 'Skip / reveal');
+      return btn('primary', 'blank:done', (g.index + 1 >= g.count ? h.nextLabel(s, 'Continue to ') : 'Next puzzle ▶') + ' <kbd>Space</kbd>');
+    },
+    sfx(a, b) {
+      if (!a || !b.blank || a.phase !== b.phase) return;
+      if (b.blank.shot > a.blank.shot) UI.beep(520, 0.15, 'triangle');
+      if (a.blank.state === b.blank.state) return;
+      if (b.blank.state === 'buzzed') UI.cue('buzz', buzzBeep);
+      else if (b.blank.state === 'answer' && b.blank.correct.length) UI.cue('correct', rightBeep);
+    },
+  };
+
+  UI.mini = { song, money: fastMoney, blank };
 })();

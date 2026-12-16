@@ -25,11 +25,16 @@
   .conn { position: static; }
   .stage .clue { min-height: 30vh; }
   .stage .board { display: none; }
+  main > .board { gap: 4px; }
+  main > .board .hd { font-size: .7rem; min-height: 3.4em; padding: .3em; }
+  main > .board .cell { font-size: 1.1rem; min-height: 52px; cursor: pointer; }
 </style>
 </head>
 <body>
 <div id="conn" class="conn hidden">Reconnecting…</div>
 <header><div><b id="nm"></b> <span class="muted" id="cd"></span></div><div class="sc" id="sc">$0</div></header>
+<div id="clueMedia" class="cluemedia hidden"></div>
+<div id="loading" class="loading hidden"></div>
 <main id="app"><div class="msg muted">Connecting…</div></main>
 <script src="ui.js"></script>
 <script src="peerjs.min.js"></script>
@@ -39,6 +44,7 @@
 <script src="p2p.js"></script>
 <script src="minigames-ui.js"></script>
 <script src="song.js"></script>
+<script src="media.js"></script>
 <script>
 (() => {
   const { esc, money, $ } = UI;
@@ -64,10 +70,13 @@
   function render(s) {
     const me = s.players.find(p => p.id === s.you);
     if (!me) return;
-    $('#nm').textContent = me.name; $('#cd').textContent = '· ' + s.code;
+    $('#nm').textContent = s.me ? s.me.name + ' · ' + me.name : me.name; $('#cd').textContent = '· ' + s.code;
     $('#sc').textContent = money(me.score); $('#sc').classList.toggle('neg', me.score < 0);
     UI.setHTML(app, body(s, me));
     UI.song.update(s);
+    const busy = s.load < 100;
+    $('#loading').classList.toggle('hidden', !busy);
+    if (busy) $('#loading').textContent = 'Loading game files… ' + s.load + '%';
   }
 
   function wagerForm(label, max, min, id, btn) {
@@ -81,16 +90,21 @@
   function body(s, me) {
     const cur = s.cur, f = s.final;
     switch (s.phase) {
-      case 'lobby': return `<div class="msg">You're in, <b>${esc(me.name)}</b>!<br><span class="muted">Waiting for the host to start…</span></div>`;
+      case 'lobby':
+        if (s.teams) return `<div class="msg">You're in, <b>${esc(s.me ? s.me.name : '')}</b>!<br><span class="muted">Pick your team, then wait for the host.</span></div>` +
+          s.players.map(t => `<button class="${t.id === me.id ? 'primary' : ''}" style="padding:1em" data-team="${t.id}">${t.id === me.id ? '✔ ' : ''}${esc(t.name)}<br><small>${esc(s.members.filter(m => m.team === t.id).map(m => m.name).join(', ') || 'nobody yet')}</small></button>`).join('');
+        return `<div class="msg">You're in, <b>${esc(me.name)}</b>!<br><span class="muted">Waiting for the host to start…</span></div>`;
       case 'board':
+        if (s.control === me.id && s.rules.playersPick) return `<div class="center"><b style="color:var(--gold)">★ ${s.teams ? 'Your team picks' : 'Your pick'}!</b></div>${UI.board(s, true)}`;
         return `<div class="msg">${s.stage.boards > 1 ? `<div class="logo">${esc(s.stage.name)}</div><br>` : ''}${s.control === me.id ? '<b style="color:var(--gold)">★ You have control!</b><br>Tell the host which clue you want.' : (s.control ? `<b>${esc(UI.name(s, s.control))}</b> has control.` : 'Waiting for the host to pick a clue…')}</div>`;
       case 'clue': {
         const cat = s.cats[cur.c].name;
         if (cur.state === 'wager') {
-          if (s.control === me.id) return `<div class="msg"><div class="dd">DAILY DOUBLE!</div></div>` + wagerForm('How much do you wager?', cur.maxWager, 5, 'wg', 'wager');
+          if (s.control === me.id) return `<div class="msg"><div class="dd">DAILY DOUBLE!</div></div>` + wagerForm('How much do you wager?', cur.maxWager, cur.minWager, 'wg', 'wager');
           return `<div class="msg"><div class="dd">DAILY DOUBLE!</div><br>${esc(UI.name(s, s.control))} is wagering…</div>`;
         }
         let h = `<div class="qbox"><small>${esc(cat)} — ${money(cur.dd ? cur.wager : cur.v)}</small>${cur.hidden ? '<span class="muted">Clue hidden</span>' : esc(cur.q)}</div>`;
+        if (cur.img) h += `<div class="center">${UI.pic(cur.img, 'shot')}</div>`;
         const tried = cur.tried.includes(me.id);
         if (cur.state === 'answer') {
           h += `<div class="qbox" style="background:var(--panel2)"><small>Answer</small>${esc(cur.a)}</div>`;
@@ -98,11 +112,12 @@
         } else if (cur.dd) {
           h += `<div class="buzz ${cur.buzzer === me.id ? 'me' : 'them'}" style="pointer-events:none">${cur.buzzer === me.id ? 'ANSWER!<small>Say it out loud</small>' : esc(UI.name(s, cur.buzzer)) + ' is answering'}</div>`;
         } else if (cur.state === 'open') {
+          if (cur.countdown) h += `<div class="status bad center lastcall">LAST CALL <span data-count="${cur.deadline}">5</span></div><div class="timer" style="width:100%"><i data-deadline="${cur.deadline}" data-total="${cur.total}"></i></div>`;
           h += tried ? '<div class="buzz" style="pointer-events:none">LOCKED OUT<small>You already tried this one</small></div>'
             : '<button class="buzz go" data-buzz>BUZZ!</button>';
         } else if (cur.state === 'buzzed') {
           h += cur.buzzer === me.id ? '<div class="buzz me" style="pointer-events:none">YOU’RE UP!<small>Say your answer out loud</small></div>'
-            : `<div class="buzz them" style="pointer-events:none">${esc(UI.name(s, cur.buzzer))} buzzed in</div>`;
+            : `<div class="buzz them" style="pointer-events:none">${esc(UI.who(s, cur.buzzer))} buzzed in</div>`;
         } else {
           h += `<div class="buzz" style="pointer-events:none">WAIT…<small>${tried ? 'You already tried' : 'Buzzers open soon'}</small></div>`;
         }
@@ -119,6 +134,7 @@
           ${f.myAnswer ? '<p class="center" style="color:var(--good)">✔ Submitted</p>' : ''}</div>`;
       case 'song':
       case 'money':
+      case 'blank':
         return UI.mini[s.phase].player(s, me);
       default:
         return `<div class="stage">${UI.stage(s)}</div>` + (s.phase === 'over' ? '' : '');
@@ -130,8 +146,12 @@
   app.addEventListener('pointerdown', e => {
     if (e.target.closest('[data-buzz]')) { e.preventDefault(); conn.send({ t: 'buzz' }); if (navigator.vibrate) navigator.vibrate(40); }
   });
-  addEventListener('keydown', e => { if (e.code === 'Space' && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) { e.preventDefault(); if (last && ((last.cur && last.cur.state === 'open') || (last.song && last.song.state === 'listening' && last.song.mode === 'buzz'))) conn.send({ t: 'buzz' }); } });
+  addEventListener('keydown', e => { if (e.code === 'Space' && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) { e.preventDefault(); if (last && ((last.cur && last.cur.state === 'open') || (last.song && last.song.state === 'listening' && last.song.mode === 'buzz') || (last.blank && last.blank.state === 'showing' && last.blank.mode === 'buzz'))) conn.send({ t: 'buzz' }); } });
   app.addEventListener('click', e => {
+    const team = e.target.closest('[data-team]');
+    if (team) return conn.send({ t: 'team', team: team.dataset.team });
+    const cell = e.target.closest('.cell');
+    if (cell && last && last.phase === 'board' && !cell.classList.contains('used')) return conn.send({ t: 'pick', c: +cell.dataset.c, r: +cell.dataset.r });
     const fill = e.target.closest('[data-fill]');
     if (fill) { const [id, v] = fill.dataset.fill.split(':'); document.getElementById(id).value = v; return; }
     const b = e.target.closest('[data-act]');
@@ -145,6 +165,10 @@
   });
   // Guess the Song and Fast Money
   function submit(act) {
+    if (act === 'bguess' && last.blank) {
+      const box = 'bg-' + last.blank.index + '-' + last.blank.shot;
+      if (val(box).trim()) { conn.send({ t: 'blank:guess', text: val(box) }); const i = document.getElementById(box); i.value = ''; i.blur(); }
+    }
     if (act === 'sguess' && last.song) conn.send({ t: 'song:guess', text: val('sg-' + last.song.index) });
     if ((act === 'manswer' || act === 'mpass') && last.money && last.money.question) {
       const qi = last.money.question.index;

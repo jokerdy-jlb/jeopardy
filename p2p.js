@@ -20,18 +20,23 @@
   };
 
   function dispatch(m, h) {
-    if (m.t === 'state') { UI.skew = m.s.now - Date.now(); UI.theme(m.s.settings.theme); h.state && h.state(m.s); }
+    if (m.t === 'img') return UI.addImage(m);
+    if (m.t === 'preload') return UI.preload(m.url);
+    if (m.t === 'state') { UI.skew = m.s.now - Date.now(); UI.theme(m.s.settings.theme); UI.look(m.s); h.state && h.state(m.s); }
     else h[m.t] && h[m.t](m);
   }
 
   /* ---------- host: runs the game and accepts players ---------- */
   function hostConnect(hello, h) {
-    let peer = null, code = null, closed = false, sweeper = null;
+    let peer = null, code = null, closed = false, sweeper = null, boardSaved = null;
     const remotes = new Set();
     const engine = createJeopardyEngine({
       extendView(v, host) { v.publicUrl = base(); if (host) v.tunnel = { status: 'p2p' }; },
       onChange(room) {
-        try { localStorage.setItem(SAVE, JSON.stringify(engine.snapshot(room.code))); } catch (e) { /* storage full */ }
+        // The game itself (with its pictures) is stored once; only the small changing state each time
+        const { board, ...state } = engine.snapshot(room.code);
+        try { localStorage.setItem(SAVE, JSON.stringify(state)); } catch (e) { /* storage full */ }
+        if (boardSaved !== room.code) { boardSaved = room.code; UI.store.set('roomBoard', { code: room.code, board }).catch(() => { boardSaved = null; }); }
       },
     });
     // The host page itself: a local connection, delivered in-page
@@ -45,6 +50,7 @@
           if (m.t === 'hello') { code = m.code; listen(); }
           if (m.t === 'err' && m.fatal) closed = true;
           dispatch(m, h);
+          if (m.t === 'img' && !closed) engine.message(me, { t: 'ack' });
         });
       },
       close() {},
@@ -62,6 +68,7 @@
         if (e.type === 'unavailable-id') {
           p.destroy();
           const saved = engine.snapshot(code);
+          boardSaved = null;
           if (saved && !saved.players.length) { code = engine.recode(code); listen(); } // someone else has this code
           else setTimeout(listen, 3000);   // our own old page is still registered; wait for it to expire
         } else if (p.disconnected || p.destroyed) {
@@ -97,12 +104,18 @@
     const warn = e => { e.preventDefault(); e.returnValue = ''; };
     addEventListener('beforeunload', warn);
 
-    queueMicrotask(() => {
+    queueMicrotask(async () => {
       const msg = typeof hello === 'function' ? hello() : hello;
       if (msg.t === 'host:resume') {
-        try { const d = JSON.parse(localStorage.getItem(SAVE)); if (d && d.code === msg.code) engine.restore(d); } catch (e) { /* nothing saved */ }
+        try {
+          const d = JSON.parse(localStorage.getItem(SAVE));
+          if (d && d.code === msg.code) {
+            if (!d.board) { const kept = await UI.store.get('roomBoard'); if (kept && kept.code === d.code) d.board = kept.board; }
+            if (d.board) engine.restore(d);
+          }
+        } catch (e) { /* nothing saved */ }
       }
-      engine.message(me, msg);
+      if (!closed) engine.message(me, msg);
     });
 
     return {
@@ -150,11 +163,12 @@
       peer.on('open', () => {
         if (!current()) return;
         dc = peer.connect(PREFIX + code, { reliable: true, serialization: 'json' });
-        dc.on('open', () => { if (!current()) return; clearTimeout(openTimer); seen = Date.now(); h.status && h.status(true); dc.send(getHello()); });
+        dc.on('open', () => { if (!current()) return; clearTimeout(openTimer); seen = Date.now(); h.status && h.status(true); dc.send({ ...getHello(), have: UI.have() }); });
         dc.on('data', m => {
           if (!current()) return;
           seen = Date.now();
           if (m.t === 'pong') return;
+          if (m.t === 'img') dc.send({ t: 'ack' });
           if (m.t === 'hello') joined = true;
           if (m.t === 'kicked' || (m.t === 'err' && m.fatal)) { closed = true; dispatch(m, h); return void setTimeout(drop, 200); }
           dispatch(m, h);

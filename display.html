@@ -17,6 +17,7 @@
 <div id="conn" class="conn hidden">Reconnecting…</div>
 <button id="sound" class="ghost small">🔊 Click to enable sound</button>
 <h1 id="title" class="logo">JEOPARDY!</h1>
+<div id="clueMedia" class="cluemedia hidden"></div>
 <div id="main"><div class="stage" id="stage"></div></div>
 <div id="scores"></div>
 <script src="ui.js"></script>
@@ -26,10 +27,18 @@
 <script src="engine.js"></script>
 <script src="p2p.js"></script>
 <script src="minigames-ui.js"></script>
+<script src="song.js"></script>
+<script src="media.js"></script>
 <script>
   const $ = UI.$, code = (new URLSearchParams(location.search).get('code') || '').toUpperCase();
   let prev = null;
-  $('#sound').onclick = () => { UI.unlock(); UI.muted = !UI.muted; $('#sound').textContent = UI.muted ? '🔇 Sound off' : '🔊 Sound on'; };
+  // silent until asked, so it doesn't double the host computer's sound
+  UI.muted = UI.mediaMuted = true;
+  $('#sound').onclick = () => {
+    UI.unlock(); UI.muted = UI.mediaMuted = !UI.muted;
+    UI.media.refresh();
+    $('#sound').textContent = UI.muted ? '🔇 Sound off (click to turn on)' : '🔊 Sound on';
+  };
   UI.loadInfo().then(() => prev && render(prev));
   UI.connect({ t: 'display', code }, {
     status: ok => $('#conn').classList.toggle('hidden', ok),

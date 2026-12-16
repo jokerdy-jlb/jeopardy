@@ -13,14 +13,15 @@
   const text = (attrs, value, max) => `<input ${attrs} value="${esc(value)}" maxlength="${max}">`;
   const number = (attrs, value, min, max) => `<input type="number" ${attrs} value="${value}" min="${min}" max="${max}" step="1">`;
   const select = (attrs, value, options) => `<select ${attrs}>${options.map(([v, l]) => `<option value="${v}" ${v === value ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+  const penaltyField = (label, s) => field(label, number('data-f="penalty"', s.penalty, 0, 200));
   const x = (act, attrs, title) => `<button type="button" class="small ghost" data-act="${act}" ${attrs} title="${title}">✕</button>`;
 
   const final = {
     name: 'Final Jeopardy',
-    blank: () => ({ type: 'final', cat: '', q: '', a: '' }),
-    fix: s => ({ type: 'final', cat: str(s.cat), q: str(s.q), a: str(s.a) }),
-    render: s => `<div class="grid2">${field('Category', text('data-f="cat"', s.cat, 40))}${field('Clue', text('data-f="q"', s.q, 600), 2)}${field('Answer', text('data-f="a"', s.a, 300))}</div>`,
-    input(s, el) { s[el.dataset.f] = el.value; },
+    blank: () => ({ type: 'final', cat: '', q: '', a: '', floor: 0 }),
+    fix: s => ({ type: 'final', cat: str(s.cat), q: str(s.q), a: str(s.a), floor: num(s.floor, 0) }),
+    render: s => `<div class="grid2">${field('Category', text('data-f="cat"', s.cat, 40))}${field('Clue', text('data-f="q"', s.q, 600), 2)}${field('Answer', text('data-f="a"', s.a, 300))}${field('Anyone may wager up to ($), even with less', number('data-f="floor"', s.floor, 0, 1000000), 2)}</div>`,
+    input(s, el) { s[el.dataset.f] = el.dataset.f === 'floor' ? num(el.value, 0) : el.value; },
     problems: (s, where) => ({ warn: s.q.trim() ? [] : [where + ' has no clue, so it will be skipped.'], block: [] }),
   };
 
@@ -29,16 +30,16 @@
   const linkNote = url => (!url.trim() ? '' : videoId(url) ? '<span style="color:var(--good)">✔ YouTube video found</span>' : '<span style="color:var(--bad)">✘ not a YouTube video link</span>');
   const song = {
     name: 'Guess the Song',
-    blank: () => ({ type: 'song', mode: 'buzz', playSecs: 20, songs: [blankSong()] }),
+    blank: () => ({ type: 'song', mode: 'buzz', playSecs: 20, penalty: 100, songs: [blankSong()] }),
     fix: s => ({
-      type: 'song', mode: s.mode === 'guess' ? 'guess' : 'buzz', playSecs: num(s.playSecs, 20),
+      type: 'song', mode: s.mode === 'guess' ? 'guess' : 'buzz', playSecs: num(s.playSecs, 20), penalty: num(s.penalty, 100),
       songs: (s.songs && s.songs.length ? s.songs : [blankSong()]).map(o => ({ url: str(o.url), answer: str(o.answer), points: num(o.points, 200), start: num(o.start, 0) })),
     }),
     render: s => `<div class="grid2">
         ${field('How players answer', select('data-f="mode" data-redraw', s.mode, [['buzz', 'Buzz in while it plays'], ['guess', 'Everyone types a guess after a clip']]), 2)}
-        ${s.mode === 'guess' ? field('Clip length (seconds, 0 = until you stop it)', number('data-f="playSecs"', s.playSecs, 0, 600)) : ''}
+        ${s.mode === 'guess' ? field('Clip length (seconds, 0 = until you stop it)', number('data-f="playSecs"', s.playSecs, 0, 600)) : penaltyField('Wrong buzz costs (% of points)', s)}
       </div>
-      <p class="muted">A wrong buzz costs the song’s points. Wrong typed guesses cost nothing. You judge who is right.</p>
+      <p class="muted">You judge who is right. With typed guesses you also choose what each one is worth.</p>
       ${s.songs.map((o, i) => `<div class="item"><div class="grid2">
         ${field('YouTube link', text(`data-f="url" data-i="${i}" placeholder="https://youtu.be/…"`, o.url, 200) + `<small id="ln-${i}">${linkNote(o.url)}</small>`, 2)}
         ${field('Answer (shown to you)', text(`data-f="answer" data-i="${i}" placeholder="Title – artist"`, o.answer, 200), 2)}
@@ -48,7 +49,7 @@
       <button type="button" class="ghost small" data-act="addSong">＋ Add song</button>`,
     input(s, el) {
       const f = el.dataset.f, i = el.dataset.i;
-      if (i === undefined) { s[f] = f === 'playSecs' ? num(el.value, 0) : el.value; return; }
+      if (i === undefined) { s[f] = f === 'playSecs' || f === 'penalty' ? num(el.value, 0) : el.value; return; }
       s.songs[i][f] = f === 'url' || f === 'answer' ? el.value : num(el.value, 0);
       if (f === 'url') document.getElementById('ln-' + i).innerHTML = linkNote(el.value);
     },
@@ -124,5 +125,105 @@
     },
   };
 
-  window.MiniEditors = { final, song, money };
+  /* ---------------- Guess the Blank ---------------- */
+  const blankPuzzle = () => ({ answer: '', points: 600, images: [], values: [] });
+  // shrink an uploaded picture so games stay small enough to save and send
+  const shrink = (file, longest = 960, limit = 200000) => new Promise((done, fail) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      let side = longest, quality = 0.82, data;
+      do {
+        const k = Math.min(1, side / Math.max(img.width, img.height)), c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+        const g = c.getContext('2d');
+        g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height);
+        g.drawImage(img, 0, 0, c.width, c.height);
+        data = c.toDataURL('image/jpeg', quality);
+        side *= 0.85; quality -= 0.05;
+      } while (data.length > limit && side > 200);
+      done(data);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); fail(new Error(file.name + ' isn’t a picture this browser can read')); };
+    img.src = url;
+  });
+  const goodImage = src => /^(https?:\/\/|data:image\/)/i.test(src);
+  const even = (p, j) => { const v = (p.points * (p.images.length - j)) / p.images.length; return p.points >= 100 ? Math.round(v / 10) * 10 : Math.round(v); };
+  const valueBox = (p, i, j) => `<input type="number" min="0" step="1" data-f="value" data-i="${i}" data-j="${j}" value="${p.values[j] ?? ''}" placeholder="${even(p, j)}" aria-label="Points for picture ${j + 1}" title="Leave empty for the automatic value">`;
+
+  const blank = {
+    name: 'Guess the Blank',
+    label: s => 'Guess the ' + (s.subject.trim() || 'Blank'),
+    blank: () => ({ type: 'blank', subject: '', mode: 'buzz', penalty: 100, puzzles: [blankPuzzle()] }),
+    fix: s => ({
+      type: 'blank', subject: str(s.subject), mode: s.mode === 'guess' ? 'guess' : 'buzz', penalty: num(s.penalty, 100),
+      puzzles: (s.puzzles && s.puzzles.length ? s.puzzles : [blankPuzzle()]).map(p => {
+        const kept = (p.images || []).map((src, j) => ({ src: str(src), value: num((p.values || [])[j], null) })).filter(o => goodImage(o.src));
+        return { answer: str(p.answer), points: num(p.points, 600), images: kept.map(o => o.src), values: kept.map(o => o.value) };
+      }),
+    }),
+    render: s => `<div class="grid2">
+        ${field('Guess the…', text('data-f="subject" placeholder="Game, Movie, Place"', s.subject, 30))}
+        ${field('How players answer', select('data-f="mode" data-redraw', s.mode, [['buzz', 'Buzz in and say it'], ['guess', 'Everyone types a guess']]), 2)}
+        ${s.mode === 'buzz' ? penaltyField('Wrong buzz costs (% of points)', s) : ''}
+      </div>
+      <p class="muted">Order the pictures from hardest to most obvious. Points drop evenly by default; type in the box under a picture to set your own.</p>
+      ${s.puzzles.map((p, i) => `<div class="item">
+        <div class="grid2">
+          ${field('Answer', text(`data-f="answer" data-i="${i}"`, p.answer, 200), 2)}
+          ${field('Points for the first picture', number(`data-f="points" data-i="${i}"`, p.points, 0, 100000))}
+        </div>
+        <div class="pics">${p.images.map((src, j) => `<figure><img src="${esc(src)}" alt="Picture ${j + 1}"><figcaption>${j + 1} · $${valueBox(p, i, j)}<br>
+          <button type="button" class="small ghost" data-act="imgLeft" data-i="${i}" data-j="${j}" title="Show earlier" ${j ? '' : 'disabled'}>◀</button>
+          <button type="button" class="small ghost" data-act="imgRight" data-i="${i}" data-j="${j}" title="Show later" ${j + 1 < p.images.length ? '' : 'disabled'}>▶</button>
+          ${x('imgDel', `data-i="${i}" data-j="${j}"`, 'Remove picture')}</figcaption></figure>`).join('')}</div>
+        <div class="row">
+          <label class="btn upload">＋ Upload pictures<input type="file" accept="image/*" multiple data-up="${i}" class="hidden"></label>
+          <input class="grow" data-link placeholder="…or paste a picture link (https://…)" style="min-width:12em">
+          <button type="button" class="ghost small" data-act="addLink" data-i="${i}">Add link</button>
+          ${p.values.some(v => v !== null) ? `<button type="button" class="ghost small" data-act="evenP" data-i="${i}">Reset to even drop</button>` : ''}
+          ${s.puzzles.length > 1 ? `<button type="button" class="ghost small" data-act="delP" data-i="${i}">Remove puzzle</button>` : ''}
+        </div>
+      </div>`).join('')}
+      <button type="button" class="ghost small" data-act="addP" ${s.puzzles.length >= 20 ? 'disabled' : ''}>＋ Add puzzle</button>`,
+    input(s, el) {
+      const f = el.dataset.f, i = el.dataset.i;
+      if (i === undefined) { s[f] = f === 'penalty' ? num(el.value, 0) : el.value; return; }
+      const p = s.puzzles[i];
+      if (f === 'value') { p.values[el.dataset.j] = num(el.value, null); return; }
+      p[f] = f === 'points' ? num(el.value, 0) : el.value;
+      if (f === 'points') el.closest('.item').querySelectorAll('[data-f=value]').forEach((box, j) => (box.placeholder = even(p, j)));
+    },
+    click(s, el) {
+      const { act } = el.dataset, i = +el.dataset.i, j = +el.dataset.j, p = s.puzzles[i];
+      if (act === 'addP') s.puzzles.push(blankPuzzle());
+      if (act === 'delP') s.puzzles.splice(i, 1);
+      // a picture's own value travels with it
+      const move = (from, to) => [p.images, p.values].forEach(list => list.splice(to, 0, ...list.splice(from, 1)));
+      if (act === 'imgDel') [p.images, p.values].forEach(list => list.splice(j, 1));
+      if (act === 'imgLeft') move(j, j - 1);
+      if (act === 'imgRight') move(j, j + 1);
+      if (act === 'evenP') p.values = p.images.map(() => null);
+      if (act === 'addLink') {
+        const link = el.parentElement.querySelector('[data-link]').value.trim();
+        if (/^https?:\/\//i.test(link) && p.images.length < 10) { p.images.push(link); p.values.push(null); }
+        else alert(p.images.length >= 10 ? 'Ten pictures is the most for one puzzle.' : 'Paste a link that starts with https://');
+      }
+    },
+    async change(s, el) { // pictures chosen from the computer
+      if (el.dataset.up === undefined) return;
+      const p = s.puzzles[+el.dataset.up], files = [...el.files].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+      for (const file of files) if (p.images.length < 10) { p.images.push(await shrink(file)); p.values.push(null); }
+    },
+    problems(s, where) {
+      const ready = s.puzzles.filter(p => p.images.length), empty = s.puzzles.length - ready.length, warn = [];
+      if (!ready.length) warn.push(where + ' has no pictures, so it will be skipped.');
+      else if (empty) warn.push(where + ': ' + empty + ' puzzle(s) without pictures will be skipped.');
+      if (ready.some(p => !p.answer.trim())) warn.push(where + ' has puzzles without an answer written down.');
+      return { warn, block: [] };
+    },
+  };
+
+  window.shrinkImage = shrink;
+  window.MiniEditors = { final, song, money, blank };
 })();

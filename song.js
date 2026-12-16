@@ -3,18 +3,21 @@
 (function () {
   const UI = window.UI;
   let want = null, box = null, player = null, ready = false, loading = false, video = '', since = 0, check = null;
+  const waiting = [];
   const api = (UI.song = { error: '', onError: null });
 
   function fail(message) { api.error = message; api.onError && api.onError(); }
-  function load() {
+  UI.whenYT = done => {
+    if (window.YT && window.YT.Player) return done();
+    waiting.push(done);
     if (loading) return;
     loading = true;
     const s = document.createElement('script');
     s.src = 'https://www.youtube.com/iframe_api';
     s.onerror = () => { loading = false; fail('Could not load YouTube. Check your internet connection.'); };
-    window.onYouTubeIframeAPIReady = apply;
+    window.onYouTubeIframeAPIReady = () => waiting.splice(0).forEach(f => f());
     document.head.appendChild(s);
-  }
+  };
   // where the song should be right now, in seconds
   const position = () => want.start + (want.playedMs + (want.playing ? UI.now() - want.since : 0)) / 1000;
 
@@ -40,7 +43,7 @@
   }
   function apply() {
     if (!want) { if (player && ready) player.pauseVideo(); since = 0; return show(false); }
-    if (!window.YT || !window.YT.Player) return load();
+    if (!window.YT || !window.YT.Player) return UI.whenYT(apply);
     if (!player) create();
     show(true);
     if (!ready) return;

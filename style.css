@@ -105,7 +105,7 @@ label { display: block; font-size: .8rem; color: var(--muted); margin: .7em 0 .2
 
 /* ---------- minigames ---------- */
 .eq { display: flex; gap: 8px; align-items: flex-end; height: 70px; }
-.eq i { width: 14px; background: var(--gold); border-radius: 4px; animation: eq .7s ease-in-out infinite alternate; }
+.eq i { height: 12px; width: 14px; background: var(--gold); border-radius: 4px; animation: eq .7s ease-in-out infinite alternate; }
 .eq i:nth-child(2) { animation-delay: .2s; } .eq i:nth-child(3) { animation-delay: .45s; } .eq i:nth-child(4) { animation-delay: .1s; } .eq i:nth-child(5) { animation-delay: .3s; }
 @keyframes eq { from { height: 12px; } to { height: 70px; } }
 #songbox { position: fixed; left: 8px; bottom: 8px; width: 220px; height: 200px; border-radius: 12px; overflow: hidden; z-index: 5; border: 2px solid var(--line); }
@@ -129,3 +129,26 @@ button.fmcell.s0 span { opacity: .45; font-style: italic; }
 button.fmcell:not(.s2) b { font: 700 .75rem "Segoe UI"; }
 .award { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; align-items: center; }
 .award input { width: 6.5em; padding: .25em .5em; }
+.lastcall { font-family: var(--display); letter-spacing: .06em; font-size: 2rem; }
+.shot { max-width: 100%; max-height: 52vh; border-radius: 10px; border: 2px solid #0008; }
+.shots { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 4px; }
+.thumb { height: 64px; border-radius: 6px; opacity: .85; }
+main .shot { max-height: 30vh; }
+main .thumb { height: 44px; }
+
+/* ---------- look, teams and clue media ---------- */
+:root { --reading: Georgia, "Times New Roman", serif; }
+.clue .q, .clue .ans, .qbox { font-family: var(--reading); }
+.teamlist { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 1em; }
+.teamlist .card { min-width: 180px; }
+.pcard .mates { font-size: .75rem; color: var(--muted); }
+.cluemedia { display: flex; flex-direction: column; align-items: center; gap: 8px; margin: 0 auto 10px; width: 100%; }
+.cluemedia .frame { display: flex; flex-direction: column; align-items: center; justify-content: center; max-width: 100%; }
+.cluemedia video, .cluemedia iframe { max-width: 100%; max-height: 42vh; aspect-ratio: 16 / 9; border-radius: 10px; border: 0; background: #000; }
+.cluemedia.audio .frame { position: relative; overflow: hidden; }
+.cluemedia.audio iframe, .cluemedia.audio audio { position: absolute; width: 2px; height: 2px; opacity: 0; }
+.cluemedia.audio .eq i { animation-play-state: paused; }
+.cluemedia.audio.playing .eq i { animation-play-state: running; }
+.cluemedia .tap { display: none; }
+.cluemedia.needs-tap .tap { display: inline-block; }
+.loading { text-align: center; padding: .35em; background: var(--panel2); color: var(--gold); font-weight: 700; font-size: .9rem; }

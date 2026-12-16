@@ -9,10 +9,11 @@
   else root.createJeopardyMinigames = factory();
 })(this, function () {
 'use strict';
-return function createMinigames({ clamp, str, push, nextStage }) {
-  const int = (v, lo, hi, dflt) => (Number.isFinite(+v) && String(v).trim() !== '' ? clamp(Math.round(+v), lo, hi) : dflt);
+return function createMinigames({ clamp, str, push, nextStage, addScore }) {
+  const int = (v, lo, hi, dflt) => (v !== null && v !== undefined && Number.isFinite(+v) && String(v).trim() !== '' ? clamp(Math.round(+v), lo, hi) : dflt);
   const stageOf = room => room.board.stages[room.stage];
   const connected = room => [...room.players.values()].filter(p => p.conn);
+  const lose = (stage, value) => Math.round((value * (stage.penalty ?? 100)) / 100);
   // Run fn after ms, if the game is still on the same stage
   function after(room, ms, fn) {
     clearTimeout(room.timer);
@@ -25,7 +26,7 @@ return function createMinigames({ clamp, str, push, nextStage }) {
     const m = s.match(/(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/(?:watch\?(?:[^#]*&)?v=|embed\/|shorts\/|live\/))([\w-]{11})/) || s.match(/^([\w-]{11})$/);
     return m ? m[1] : '';
   };
-  const freshSong = () => ({ state: 'ready', playing: false, playedMs: 0, since: 0, buzzer: null, tried: [], guesses: {}, awards: {}, correct: [], deadline: 0, total: 0, result: null });
+  const freshSong = () => ({ state: 'ready', playing: false, playedMs: 0, since: 0, buzzer: null, tried: [], guesses: {}, awards: {}, applied: {}, correct: [], deadline: 0, total: 0, result: null });
 
   function halt(room) { // stop the music, remembering where it got to
     const m = room.mini;
@@ -52,7 +53,7 @@ return function createMinigames({ clamp, str, push, nextStage }) {
         video: videoId(x.url), url: str(x.url, 200), answer: str(x.answer, 200),
         points: int(x.points, 0, 100000, 200), start: int(x.start, 0, 36000, 0),
       })).filter(x => x.video);
-      return songs.length ? { type: 'song', mode: s.mode === 'guess' ? 'guess' : 'buzz', playSecs: int(s.playSecs, 0, 600, 20), songs } : null;
+      return songs.length ? { type: 'song', mode: s.mode === 'guess' ? 'guess' : 'buzz', playSecs: int(s.playSecs, 0, 600, 20), penalty: int(s.penalty, 0, 200, 100), songs } : null;
     },
     start(room) {
       room.phase = 'song';
@@ -75,10 +76,10 @@ return function createMinigames({ clamp, str, push, nextStage }) {
           if (m.state !== 'buzzed') return;
           const p = room.players.get(m.buzzer);
           if (msg.correct) {
-            if (p) { p.score += item.points; m.correct.push(p.id); room.control = p.id; }
+            if (p) { addScore(room, p, item.points); m.correct.push(p.id); room.control = p.id; }
             m.state = 'answer'; m.result = 'correct';
           } else {
-            if (p) p.score -= item.points;
+            addScore(room, p, -lose(stage, item.points));
             if (m.buzzer) m.tried.push(m.buzzer);
             if (connected(room).some(x => !m.tried.includes(x.id))) { m.buzzer = null; play(room); }
             else { m.state = 'answer'; m.result = 'none'; }
@@ -90,7 +91,8 @@ return function createMinigames({ clamp, str, push, nextStage }) {
           if (!p || stage.mode !== 'guess' || !['guessing', 'answer'].includes(m.state)) return;
           const amount = int(msg.points, -100000, 100000, null);
           if (amount === null) return;
-          p.score += amount - (m.awards[p.id] || 0); // changing your mind replaces the earlier call
+          addScore(room, p, -(m.applied[p.id] || 0)); // changing your mind replaces the earlier call
+          m.applied[p.id] = addScore(room, p, amount);
           m.awards[p.id] = amount;
           m.correct = Object.keys(m.awards).filter(id => m.awards[id] > 0);
           if (m.state === 'answer') m.result = m.correct.length ? 'correct' : 'none';
@@ -123,7 +125,7 @@ return function createMinigames({ clamp, str, push, nextStage }) {
       // The video is only sent to devices that have to play it
       const hears = host || (role === 'player' && room.settings.songOnPlayers);
       v.song = {
-        index: m.i, count: stage.songs.length, mode: stage.mode, points: item.points, state: m.state,
+        index: m.i, count: stage.songs.length, mode: stage.mode, points: item.points, penalty: lose(stage, item.points), state: m.state,
         playing: m.playing, playedMs: m.playedMs, since: m.since, start: item.start, playSecs: m.playSecs, deadline: m.deadline, total: m.total,
         buzzer: m.buzzer, tried: m.tried, result: m.result,
         video: hears ? item.video : undefined,
@@ -233,14 +235,14 @@ return function createMinigames({ clamp, str, push, nextStage }) {
           const c = cell();
           if (!c || m.shown[c.pid][c.qi] >= 2) return;
           const step = ++m.shown[c.pid][c.qi], p = room.players.get(c.pid);
-          if (step === 2 && stage.scoring === 'multiply' && p) p.score += pointsFor(stage, m, c.pid, c.qi) * stage.multiplier;
+          if (step === 2 && stage.scoring === 'multiply') addScore(room, p, pointsFor(stage, m, c.pid, c.qi) * stage.multiplier);
           break;
         }
         case 'money:prize': {
           if (m.state !== 'reveal' || stage.scoring !== 'prize' || m.prized) return;
           const totals = m.contestants.map(id => [id, stage.questions.reduce((t, q, i) => t + pointsFor(stage, m, id, i), 0)]);
           const best = Math.max(0, ...totals.map(t => t[1]));
-          for (const [id, t] of totals) if (best > 0 && t === best && room.players.has(id)) room.players.get(id).score += stage.prize; // ties each win
+          for (const [id, t] of totals) if (best > 0 && t === best) addScore(room, room.players.get(id), stage.prize); // ties each win
           m.prized = true;
           m.contestants.forEach(id => (m.shown[id] = m.shown[id].map(() => 2)));
           break;
@@ -291,6 +293,110 @@ return function createMinigames({ clamp, str, push, nextStage }) {
     },
   };
 
-  return { song, money };
+  /* ---------------- Guess the Blank ---------------- */
+  const picture = src => {
+    const s = String(src || '');
+    if (/^https?:\/\//i.test(s)) return s.slice(0, 500);
+    return s.length <= 600000 && /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(s) ? s : '';
+  };
+  const freshPuzzle = () => ({ state: 'ready', shot: 0, buzzer: null, tried: [], guesses: {}, guessShot: {}, awards: {}, applied: {} });
+  // Each new image is worth evenly less than the one before
+  const worth = (puzzle, shot) => {
+    if (puzzle.values && puzzle.values[shot] !== null && puzzle.values[shot] !== undefined) return puzzle.values[shot]; // set by the maker
+    const n = puzzle.images.length, v = (puzzle.points * (n - shot)) / n;
+    return puzzle.points >= 100 ? Math.round(v / 10) * 10 : Math.round(v);
+  };
+  const winners = m => Object.keys(m.awards).filter(id => m.awards[id] > 0);
+  const keyFor = (room, shot) => [room.code, room.stage, room.mini.i, shot].join('-');
+
+  const blank = {
+    name: 'Guess the Blank',
+    label: s => 'Guess the ' + (s.subject || 'Blank'),
+    clean(s) {
+      const puzzles = (Array.isArray(s.puzzles) ? s.puzzles : []).slice(0, 20).map(p => {
+        const kept = (Array.isArray(p.images) ? p.images : []).slice(0, 10)
+          .map((src, i) => ({ src: picture(src), value: int((p.values || [])[i], 0, 100000, null) })).filter(x => x.src);
+        return { answer: str(p.answer, 200), points: int(p.points, 0, 100000, 600), images: kept.map(x => x.src), values: kept.map(x => x.value) };
+      }).filter(p => p.images.length);
+      return puzzles.length ? { type: 'blank', subject: str(s.subject, 30).trim(), mode: s.mode === 'guess' ? 'guess' : 'buzz', penalty: int(s.penalty, 0, 200, 100), puzzles } : null;
+    },
+    start(room) {
+      room.phase = 'blank';
+      room.mini = { i: 0, ...freshPuzzle() };
+    },
+    host(room, msg) {
+      const m = room.mini, stage = stageOf(room), puzzle = stage.puzzles[m.i];
+      switch (msg.t) {
+        case 'blank:show': if (m.state === 'ready') m.state = 'showing'; break;
+        case 'blank:next': // the next, more obvious image; everyone gets another go
+          if (m.state !== 'showing' || m.shot + 1 >= puzzle.images.length) return;
+          m.shot++; m.tried = []; m.buzzer = null;
+          break;
+        case 'blank:judge': {
+          if (m.state !== 'buzzed') return;
+          const p = room.players.get(m.buzzer), value = worth(puzzle, m.shot);
+          if (msg.correct) {
+            if (p) { addScore(room, p, value); m.awards[p.id] = value; room.control = p.id; }
+            m.state = 'answer';
+          } else {
+            addScore(room, p, -lose(stage, value));
+            m.tried.push(m.buzzer); m.buzzer = null; m.state = 'showing';
+          }
+          break;
+        }
+        case 'blank:award': { // typed guesses: the host decides what each one is worth
+          const p = room.players.get(msg.pid);
+          if (!p || stage.mode !== 'guess' || !['showing', 'answer'].includes(m.state)) return;
+          const amount = int(msg.points, -100000, 100000, null);
+          if (amount === null) return;
+          addScore(room, p, -(m.applied[p.id] || 0));
+          m.applied[p.id] = addScore(room, p, amount);
+          m.awards[p.id] = amount;
+          break;
+        }
+        case 'blank:reveal': m.state = 'answer'; break;
+        case 'blank:done':
+          if (m.state !== 'answer') return;
+          if (m.i + 1 < stage.puzzles.length) Object.assign(m, freshPuzzle(), { i: m.i + 1 });
+          else nextStage(room);
+          break;
+      }
+    },
+    player(room, pid, msg) {
+      const m = room.mini, mode = stageOf(room).mode;
+      if (m.state !== 'showing') return;
+      if (msg.t === 'buzz' && mode === 'buzz' && !m.tried.includes(pid)) { m.state = 'buzzed'; m.buzzer = pid; }
+      else if (msg.t === 'blank:guess' && mode === 'guess' && !(m.awards[pid] > 0) && str(msg.text, 200).trim()) {
+        m.guesses[pid] = str(msg.text, 200).trim(); m.guessShot[pid] = m.shot;
+      }
+    },
+    files(room, stage, si, add) {
+      stage.puzzles.forEach((p, i) => p.images.forEach((src, shot) => add([room.code, si, i, shot].join('-'), src)));
+    },
+    // the pictures on screen now
+    assets(room) {
+      const m = room.mini, puzzle = stageOf(room).puzzles[m.i];
+      if (m.state === 'ready') return [];
+      return puzzle.images.slice(0, m.shot + 1).map((data, i) => ({ key: keyFor(room, i), data })).filter(a => a.data.startsWith('data:'));
+    },
+    view(room, v, role, pid) {
+      const m = room.mini, stage = stageOf(room), puzzle = stage.puzzles[m.i], host = role === 'host', open = host || m.state === 'answer';
+      const only = obj => (pid && obj[pid] !== undefined ? { [pid]: obj[pid] } : {});
+      v.blank = {
+        index: m.i, count: stage.puzzles.length, title: blank.label(stage), mode: stage.mode,
+        state: m.state, shot: m.shot, shots: puzzle.images.length, value: worth(puzzle, m.shot), penalty: lose(stage, worth(puzzle, m.shot)),
+        buzzer: m.buzzer, tried: m.tried,
+        images: m.state === 'ready' ? [] : puzzle.images.slice(0, m.shot + 1).map((src, i) => ({ key: keyFor(room, i), url: src.startsWith('data:') ? undefined : src })),
+        answer: open ? puzzle.answer : undefined,
+        answered: Object.keys(m.guesses),
+        guesses: open ? m.guesses : only(m.guesses),
+        awards: open ? m.awards : only(m.awards),
+        correct: open ? winners(m) : [],
+      };
+      if (host) v.blank.offer = Object.fromEntries([...room.players.keys()].map(id => [id, worth(puzzle, m.guessShot[id] ?? m.shot)]));
+    },
+  };
+
+  return { song, money, blank };
 };
 });

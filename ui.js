@@ -31,6 +31,81 @@
     }
   };
 
+  /* Pictures arrive in pieces; <img data-img="key"> shows one as soon as it is complete */
+  UI.images = {};
+  const pieces = {};
+  const showImages = root => root.querySelectorAll('img[data-img]').forEach(i => { const src = UI.images[i.dataset.img]; if (src && i.getAttribute('src') !== src) i.src = src; });
+  const arrived = (key, src) => { UI.images[key] = src; showImages(document); if (UI.last) UI.look(UI.last); };
+  UI.addImage = m => {
+    const p = pieces[m.key] || (pieces[m.key] = { parts: [], got: 0 });
+    p.parts[m.i] = m.data; p.got++;
+    if (p.got < m.n) return;
+    const data = p.parts.join('');
+    delete pieces[m.key];
+    // unpack sound and video now, so they can start the moment they're needed
+    if (/^data:(audio|video)\//.test(data)) fetch(data).then(r => r.blob()).then(b => arrived(m.key, URL.createObjectURL(b)), () => arrived(m.key, data));
+    else { new Image().src = data.startsWith('data:image') ? data : ''; arrived(m.key, data); }
+  };
+  const early = new Set(); // web pictures fetched ahead of time
+  UI.preload = url => { const i = new Image(); i.src = url; early.add(i); };
+  UI.have = () => Object.keys(UI.images);
+
+  /* Browser storage with room for games full of pictures (falls back to localStorage) */
+  let db;
+  const open = () => db || (db = new Promise((done, fail) => {
+    const r = indexedDB.open('jeopardy', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => done(r.result);
+    r.onerror = () => fail(r.error);
+  }));
+  const run = (mode, fn) => open().then(d => new Promise((done, fail) => {
+    const t = d.transaction('kv', mode), q = fn(t.objectStore('kv'));
+    t.oncomplete = () => done(q.result);
+    t.onerror = t.onabort = () => fail(t.error);
+  }));
+  UI.store = {
+    get: k => run('readonly', s => s.get(k)).catch(() => { try { return JSON.parse(localStorage.getItem('kv_' + k)) || undefined; } catch (e) { return undefined; } }),
+    set: (k, v) => run('readwrite', s => s.put(v, k)).catch(() => localStorage.setItem('kv_' + k, JSON.stringify(v))),
+  };
+
+  /* ---------- the game's own look and sounds ---------- */
+  const FONTS = {
+    clean: '"Segoe UI", Arial, sans-serif', rounded: '"Arial Rounded MT Bold", "Varela Round", "Segoe UI", sans-serif',
+    serif: 'Georgia, "Times New Roman", serif', typewriter: '"Courier New", Courier, monospace', comic: '"Comic Sans MS", "Comic Neue", "Chalkboard SE", cursive',
+  };
+  let background = '', fontSrc = '';
+  UI.sounds = {};
+  UI.look = s => {
+    UI.last = s;
+    const l = (s && s.look) || {}, src = a => (a ? a.url || UI.images[a.key] || '' : '');
+    const bg = src(l.bg), body = document.body.style, root = document.documentElement.style;
+    if (bg !== background) {
+      background = bg;
+      body.backgroundImage = bg ? `linear-gradient(#0008, #0008), url("${bg.replace(/"/g, '%22')}")` : '';
+      body.backgroundSize = bg ? 'cover' : ''; body.backgroundAttachment = bg ? 'fixed' : ''; body.backgroundPosition = bg ? 'center' : '';
+    }
+    let font = FONTS[l.font] || '';
+    if (l.font === 'custom') {
+      const file = src(l.fontFile);
+      if (file && file !== fontSrc) {
+        fontSrc = file;
+        new FontFace('GameFont', `url("${file.replace(/"/g, '%22')}")`).load().then(f => document.fonts.add(f), () => {});
+      }
+      if (file) font = 'GameFont, sans-serif';
+    }
+    for (const name of ['--display', '--reading']) if (font) root.setProperty(name, font); else root.removeProperty(name);
+    UI.sounds = Object.fromEntries(Object.entries(l.sounds || {}).map(([k, v]) => [k, src(v)]));
+    UI.media && UI.media.update(s);
+  };
+  // Play the maker's sound for an event, or the built-in beep
+  UI.cue = (event, beep) => {
+    if (UI.muted) return;
+    if (UI.sounds[event]) new Audio(UI.sounds[event]).play().catch(() => {});
+    else beep();
+  };
+  UI.who = (s, id) => { const p = s.players.find(x => x.id === id) || { name: '?' }; return s.teams && p.by ? `${p.name} (${p.by})` : p.name; };
+  UI.pic = (ref, cls) => (ref ? `<img class="${cls || ''}" alt="" data-img="${ref.key || ''}"${ref.url ? ` src="${esc(ref.url)}"` : ''}>` : '');
+
   /* Replace innerHTML only when it changed, keeping what the user typed in inputs */
   UI.setHTML = (el, html) => {
     if (el.__html === html) return;
@@ -40,6 +115,7 @@
       saved[i.id] = { v: i.value, changed: i.value !== i.defaultValue, f: act === i, s: i.selectionStart, e: i.selectionEnd };
     });
     el.innerHTML = html;
+    showImages(el);
     for (const id in saved) {
       const i = el.querySelector('#' + id), sv = saved[id];
       if (!i) continue;
@@ -50,8 +126,9 @@
     if (auto && !(auto.id in saved)) auto.focus();
   };
 
-  /* Countdown bars: <i data-deadline=ms data-total=ms> */
+  /* Countdown bars: <i data-deadline=ms data-total=ms>, and numbers: <span data-count=ms> */
   setInterval(() => {
+    document.querySelectorAll('[data-count]').forEach(el => { el.textContent = Math.max(0, Math.ceil((+el.dataset.count - UI.now()) / 1000)); });
     document.querySelectorAll('[data-deadline]').forEach(el => {
       const d = +el.dataset.deadline, t = +el.dataset.total || 1, left = Math.max(0, d - UI.now());
       el.style.width = (left / t) * 100 + '%';
@@ -64,11 +141,13 @@
     let ws, closed = false, retry = 500;
     const open = () => {
       ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
-      ws.onopen = () => { retry = 500; h.status && h.status(true); ws.send(JSON.stringify(typeof hello === 'function' ? hello() : hello)); };
+      ws.onopen = () => { retry = 500; h.status && h.status(true); ws.send(JSON.stringify({ ...(typeof hello === 'function' ? hello() : hello), have: UI.have() })); };
       ws.onmessage = e => {
         const m = JSON.parse(e.data);
-        if (m.t === 'state') { UI.skew = m.s.now - Date.now(); UI.theme(m.s.settings.theme); h.state && h.state(m.s); }
+        if (m.t === 'state') { UI.skew = m.s.now - Date.now(); UI.theme(m.s.settings.theme); UI.look(m.s); h.state && h.state(m.s); }
         else {
+          if (m.t === 'img') { ws.send('{"t":"ack"}'); return UI.addImage(m); }
+          if (m.t === 'preload') return UI.preload(m.url);
           if (m.t === 'err' && m.fatal) { closed = true; }
           if (m.t === 'kicked') { closed = true; }
           h[m.t] && h[m.t](m);
@@ -99,16 +178,17 @@
     if (mini) mini.sfx(prev, s);
     const b = s.cur, a = prev && prev.cur;
     const sig = c => (c ? [c.c, c.r, c.state, c.buzzer, c.tried.length].join(':') : '');
+    if (b && b.countdown && !(a && a.countdown)) UI.beep(520, 0.25, 'square', 0.1);
     if (sig(a) !== sig(b) && b) {
       if (b.state === 'open') UI.beep(660, 0.12, 'triangle');
-      else if (b.state === 'buzzed') { UI.beep(880, 0.12, 'square', 0.1); UI.beep(1175, 0.2, 'square', 0.1, 0.1); }
+      else if (b.state === 'buzzed') UI.cue('buzz', () => { UI.beep(880, 0.12, 'square', 0.1); UI.beep(1175, 0.2, 'square', 0.1, 0.1); });
       else if (b.state === 'wager') { [523, 659, 784, 1047].forEach((f, i) => UI.beep(f, 0.25, 'triangle', 0.12, i * 0.12)); }
       else if (b.state === 'answer') {
-        if (b.result === 'correct') { UI.beep(784, 0.15, 'triangle'); UI.beep(1047, 0.3, 'triangle', 0.12, 0.13); }
-        else UI.beep(150, 0.5, 'sawtooth', 0.1);
+        if (b.result === 'correct') UI.cue('correct', () => { UI.beep(784, 0.15, 'triangle'); UI.beep(1047, 0.3, 'triangle', 0.12, 0.13); });
+        else UI.cue('wrong', () => UI.beep(150, 0.5, 'sawtooth', 0.1));
       }
     }
-    if (prev && prev.phase !== s.phase && s.phase === 'over') [523, 659, 784, 1047, 1319].forEach((f, i) => UI.beep(f, 0.3, 'triangle', 0.12, i * 0.13));
+    if (prev && prev.phase !== s.phase && s.phase === 'over') UI.cue('win', () => [523, 659, 784, 1047, 1319].forEach((f, i) => UI.beep(f, 0.3, 'triangle', 0.12, i * 0.13)));
   };
 
   /* ---------- rendering ---------- */
@@ -126,7 +206,7 @@
   };
 
   UI.scores = s => {
-    const cur = s.cur || s.song;
+    const cur = s.cur || s.song || s.blank;
     if (!s.players.length) return '<div class="muted center">No players yet</div>';
     return '<div class="scores">' + s.players.map(p => {
       const c = ['pcard'];
@@ -134,7 +214,8 @@
       if (cur && cur.state === 'buzzed' && cur.buzzer === p.id) c.push('buzzed');
       if (cur && cur.tried.includes(p.id)) c.push('tried');
       if (!p.connected) c.push('off');
-      return `<div class="${c.join(' ')}"><div class="nm">${esc(p.name)}</div><div class="sc ${p.score < 0 ? 'neg' : ''}">${money(p.score)}</div></div>`;
+      const team = s.teams ? `<div class="mates">${s.members.filter(m => m.team === p.id).map(m => esc(m.name)).join(', ')}</div>` : '';
+      return `<div class="${c.join(' ')}"><div class="nm">${esc(p.name)}</div><div class="sc ${p.score < 0 ? 'neg' : ''}">${money(p.score)}</div>${team}</div>`;
     }).join('') + '</div>';
   };
 
@@ -155,13 +236,15 @@
           ${where}
           <div class="muted" style="font-size:1.3rem;margin-top:.6em">and enter code</div>
           <div class="big-code">${esc(s.code)}</div>
-          <div style="margin-top:1em">${s.players.map(p => `<span class="chip"><span class="dot ${p.connected ? '' : 'off'}"></span>${esc(p.name)}</span>`).join('') || '<span class="muted">Waiting for players…</span>'}</div>
+          ${s.teams
+            ? `<div class="teamlist">${s.players.map(t => `<div class="card"><b>${esc(t.name)}</b><div>${s.members.filter(m => m.team === t.id).map(m => `<span class="chip"><span class="dot ${m.connected ? '' : 'off'}"></span>${esc(m.name)}</span>`).join('') || '<span class="muted">nobody yet</span>'}</div></div>`).join('')}</div>`
+            : `<div style="margin-top:1em">${s.players.map(p => `<span class="chip"><span class="dot ${p.connected ? '' : 'off'}"></span>${esc(p.name)}</span>`).join('') || '<span class="muted">Waiting for players…</span>'}</div>`}
         </div>`;
       }
       case 'board':
         return (s.stage.boards > 1 ? `<h2 class="logo center">${esc(s.stage.name)}</h2>` : '') + UI.board(s, opts.pick);
       case 'clue': {
-        const cat = s.cats[cur.c].name, name = cur.buzzer ? esc(UI.name(s, cur.buzzer)) : '';
+        const cat = s.cats[cur.c].name, name = cur.buzzer ? esc(UI.who(s, cur.buzzer)) : '';
         let h = '<div class="clue">';
         if (cur.state === 'wager') {
           h += `<div class="meta">${esc(cat)}</div><div class="dd">DAILY DOUBLE!</div>`;
@@ -171,11 +254,11 @@
           h += `<div class="meta">${esc(cat)} — ${cur.dd ? 'Daily Double ' + money(cur.wager) : money(cur.v)}</div>`;
           if (cur.hidden && !host) h += '<div class="q muted">Clue hidden</div>';
           else {
-            if (cur.img) h += `<img src="${esc(cur.img)}" alt="">`;
+            h += UI.pic(cur.img);
             h += `<div class="q">${esc(cur.q)}</div>`;
             if (cur.hidden) h += '<div class="muted">Hidden from players while they answer</div>';
           }
-          if (cur.state === 'open') h += `<div class="status open">BUZZERS OPEN</div>${cur.deadline ? timer(cur.deadline, cur.total) : ''}`;
+          if (cur.state === 'open') h += (cur.countdown ? `<div class="status bad lastcall">LAST CALL <span data-count="${cur.deadline}">5</span></div>` : '<div class="status open">BUZZERS OPEN</div>') + (cur.deadline ? timer(cur.deadline, cur.total) : '');
           else if (cur.state === 'buzzed') h += `<div class="status gold">${name} ${cur.dd ? 'answers' : 'buzzed in'}!</div>${cur.deadline ? timer(cur.deadline, cur.total) : ''}`;
           else if (cur.state === 'reading') h += `<div class="status muted">${cur.lastWrong ? 'Buzzers closed' : ''}</div>`;
         }
@@ -199,7 +282,8 @@
           h += `<div class="q">${esc(f.q)}</div>`;
           if (s.phase === 'final_clue') h += `<div class="status gold">Write your answers… (${f.answered.length} of ${nPl} in)</div>`;
           else {
-            if (f.a !== undefined) h += `<div class="ans">${esc(f.a)}</div>`;
+            if (f.shown) h += `<div class="ans">${esc(f.a)}</div>`;
+            else if (host) h += `<div class="hostans"><small>Answer (players can’t see it yet)</small>${esc(f.a)}</div>`;
             const order = s.players.filter(p => f.revealed[p.id]);
             h += '<div class="results">' + order.map(p => {
               const r = f.revealed[p.id], cl = r.correct === null ? '' : r.correct ? 'ok' : 'no';
