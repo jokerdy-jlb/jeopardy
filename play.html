@@ -63,6 +63,8 @@
       app.innerHTML = `<div class="msg"><p class="err">${esc(m.m)}</p><a class="btn primary" style="display:inline-block;text-decoration:none;padding:.7em 1.4em;border-radius:10px" href="index.html?code=${esc(code)}">Back</a></div>`;
       app.__html = null; last = null;
     },
+    closed: () => { localStorage.removeItem(key); UI.leave('closed'); },
+    lost: () => UI.lost(code), // the key stays, so rejoining keeps the score
     kicked: () => { localStorage.removeItem(key); app.innerHTML = '<div class="msg">You were removed from the game.</div>'; },
     state: s => { UI.sfx(prev, s); if (navigator.vibrate && s.cur && s.cur.state === 'open' && (!prev || !prev.cur || prev.cur.state !== 'open')) navigator.vibrate(60); prev = s; last = s; render(s); },
   });

@@ -136,12 +136,41 @@
     });
   }, 100);
 
+  /* ---------- the game went away ---------- */
+  UI.GIVE_UP_MS = 60000; // how long a screen keeps trying before it decides the host has gone
+  // Back to the join page, which says why
+  UI.leave = (why, code) => location.replace('index.html?why=' + why + (code ? '&code=' + encodeURIComponent(code) : ''));
+  // Times how long a connection has been down, counting only while someone can see the page
+  UI.patience = onGiveUp => {
+    let since = 0;
+    document.addEventListener('visibilitychange', () => { since = 0; }); // a phone back from sleep gets a fresh try
+    return {
+      up() { since = 0; },
+      down() {
+        if (document.visibilityState !== 'visible') return;
+        since = since || Date.now();
+        if (Date.now() - since > UI.GIVE_UP_MS) { since = 0; onGiveUp(); }
+      },
+    };
+  };
+  UI.lost = code => {
+    if (UI.p2p) return UI.leave('lost', code);
+    // The exe's pages come from the game itself, so there is nowhere to go: say so and keep trying
+    if (UI.$('#gone')) return;
+    const d = document.createElement('div');
+    d.id = 'gone'; d.className = 'gone';
+    d.innerHTML = '<h1 class="logo">Game closed</h1><p>Lost the connection to the host. You can close this page.</p><p class="muted">If the game comes back, this screen will too.</p>';
+    document.body.appendChild(d);
+  };
+  UI.found = () => { const d = UI.$('#gone'); if (d) d.remove(); };
+
   /* WebSocket with auto-reconnect. hello: object or function returning the handshake message. */
   UI.connect = (hello, h) => {
     let ws, closed = false, retry = 500;
+    const patience = UI.patience(() => h.lost && h.lost());
     const open = () => {
       ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
-      ws.onopen = () => { retry = 500; h.status && h.status(true); ws.send(JSON.stringify({ ...(typeof hello === 'function' ? hello() : hello), have: UI.have() })); };
+      ws.onopen = () => { retry = 500; patience.up(); UI.found(); h.status && h.status(true); ws.send(JSON.stringify({ ...(typeof hello === 'function' ? hello() : hello), have: UI.have() })); };
       ws.onmessage = e => {
         const m = JSON.parse(e.data);
         if (m.t === 'state') { UI.skew = m.s.now - Date.now(); UI.theme(m.s.settings.theme); UI.look(m.s); h.state && h.state(m.s); }
@@ -149,11 +178,11 @@
           if (m.t === 'img') { ws.send('{"t":"ack"}'); return UI.addImage(m); }
           if (m.t === 'preload') return UI.preload(m.url);
           if (m.t === 'err' && m.fatal) { closed = true; }
-          if (m.t === 'kicked') { closed = true; }
+          if (m.t === 'kicked' || m.t === 'closed') { closed = true; }
           h[m.t] && h[m.t](m);
         }
       };
-      ws.onclose = () => { if (closed) return; h.status && h.status(false); setTimeout(open, (retry = Math.min(retry * 1.6, 4000))); };
+      ws.onclose = () => { if (closed) return; h.status && h.status(false); patience.down(); setTimeout(open, (retry = Math.min(retry * 1.6, 4000))); };
     };
     open();
     return { send: o => ws && ws.readyState === 1 && ws.send(JSON.stringify(o)), close: () => { closed = true; ws && ws.close(); } };

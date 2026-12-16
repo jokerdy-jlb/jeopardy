@@ -28,7 +28,7 @@
 
   /* ---------- host: runs the game and accepts players ---------- */
   function hostConnect(hello, h) {
-    let peer = null, code = null, closed = false, sweeper = null, boardSaved = null;
+    let peer = null, code = null, closed = false, ending = false, sweeper = null, boardSaved = null;
     const remotes = new Set();
     const engine = createJeopardyEngine({
       extendView(v, host) { v.publicUrl = base(); if (host) v.tunnel = { status: 'p2p' }; },
@@ -119,12 +119,13 @@
     });
 
     return {
-      send: o => { if (!closed) engine.message(me, o); },
+      send: o => { if (closed) return; if (o.t === 'host:end') ending = true; engine.message(me, o); },
       close() {
         closed = true;
         clearInterval(sweeper);
         removeEventListener('beforeunload', warn);
-        if (peer) peer.destroy();
+        const p = peer;
+        if (p) setTimeout(() => p.destroy(), ending ? 1000 : 0); // let the goodbyes go out first
       },
     };
   }
@@ -133,6 +134,7 @@
   function joinConnect(hello, h) {
     let peer = null, dc = null, closed = false, joined = false, attempt = 0, failures = 0, seen = 0, retryTimer = null, openTimer = null;
     const getHello = () => (typeof hello === 'function' ? hello() : hello);
+    const patience = UI.patience(() => h.lost && h.lost());
 
     function drop() {
       attempt++;
@@ -144,6 +146,7 @@
       if (closed) return;
       drop();
       h.status && h.status(false);
+      if (joined || getHello().token) patience.down(); // only someone who was in the game can lose it
       retryTimer = setTimeout(open, delay || 2000);
     }
     function fatal(text) {
@@ -163,14 +166,14 @@
       peer.on('open', () => {
         if (!current()) return;
         dc = peer.connect(PREFIX + code, { reliable: true, serialization: 'json' });
-        dc.on('open', () => { if (!current()) return; clearTimeout(openTimer); seen = Date.now(); h.status && h.status(true); dc.send({ ...getHello(), have: UI.have() }); });
+        dc.on('open', () => { if (!current()) return; clearTimeout(openTimer); seen = Date.now(); patience.up(); h.status && h.status(true); dc.send({ ...getHello(), have: UI.have() }); });
         dc.on('data', m => {
           if (!current()) return;
           seen = Date.now();
           if (m.t === 'pong') return;
           if (m.t === 'img') dc.send({ t: 'ack' });
           if (m.t === 'hello') joined = true;
-          if (m.t === 'kicked' || (m.t === 'err' && m.fatal)) { closed = true; dispatch(m, h); return void setTimeout(drop, 200); }
+          if (m.t === 'kicked' || m.t === 'closed' || (m.t === 'err' && m.fatal)) { closed = true; dispatch(m, h); return void setTimeout(drop, 200); }
           dispatch(m, h);
         });
         dc.on('close', () => { if (current()) retry(); });

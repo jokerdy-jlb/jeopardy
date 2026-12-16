@@ -16,6 +16,7 @@
 <body>
 <div class="wrap">
   <h1 class="logo">JEOPARDY!</h1>
+  <p class="card center hidden" id="why" role="status" style="border-color:var(--gold);margin-bottom:16px"></p>
   <form class="card" id="f">
     <label for="code">Game code</label>
     <input id="code" maxlength="4" autocomplete="off" autocapitalize="characters" placeholder="ABCD" required>
@@ -32,6 +33,13 @@
   code.value = (p.get('code') || '').toUpperCase();
   name.value = localStorage.getItem('jp_name') || '';
   (code.value ? name : code).focus();
+  const why = p.get('why');
+  if (why) {
+    const note = document.getElementById('why');
+    note.textContent = why === 'closed' ? 'The host closed the game.' : 'Lost the connection to the host. If the game is still on, tap Join game to get back in.';
+    note.classList.remove('hidden');
+    history.replaceState(null, '', location.pathname); // don't repeat it on a reload
+  }
   // Only the computer running the game can host
   if (!window.JP_P2P && !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) document.getElementById('hostlink').classList.add('hidden');
   document.getElementById('f').onsubmit = e => {

@@ -540,6 +540,7 @@
     if (!test && warnings.length && !confirm(warnings.join('\n') + '\nStart anyway?')) return;
     $('#eErr').textContent = '';
     testing = test;
+    endSaved(); // a new game replaces one that was left running
     session = null; connect();
   }
   function connect() {
@@ -558,7 +559,15 @@
     $('#resume').classList.toggle('hidden', !h); if (h) $('#rcode').textContent = h.code;
   }
   $('#bResume').onclick = () => { session = JSON.parse(localStorage.getItem(HOST_KEY)); connect(); };
-  $('#bDiscard').onclick = () => { localStorage.removeItem(HOST_KEY); checkResume(); };
+  $('#bDiscard').onclick = () => { endSaved(); localStorage.removeItem(HOST_KEY); checkResume(); };
+  // Exe version: a game left running is still on the server with people in it, so close it too
+  function endSaved() {
+    if (UI.p2p) return;
+    let h = null; try { h = JSON.parse(localStorage.getItem(HOST_KEY)); } catch (e) { /* none */ }
+    if (!h) return;
+    const c = UI.connect({ t: 'host:end', code: h.code, token: h.token }, {});
+    setTimeout(() => c.close(), 1500);
+  }
 
   /* ================= game ================= */
   const send = o => conn && conn.send(o);
@@ -688,7 +697,7 @@
     const b = e.target.closest('[data-h]'); if (!b || b.disabled) return;
     const h = b.dataset.h, pid = b.dataset.pid;
     if (h === 'start' && S.loading && S.loading.length && !confirm('Some screens are still loading the game files. Start anyway?')) return;
-    if (h === 'editor') { if (confirm('End this game and go back to the editor? Players will be disconnected.')) { send({ t: 'tunnel:stop' }); localStorage.removeItem(HOST_KEY); session = null; showEditor(); } }
+    if (h === 'editor') { if (confirm('End this game and go back to the editor? Players will be disconnected.')) { send({ t: 'host:end' }); localStorage.removeItem(HOST_KEY); session = null; showEditor(); } }
     else if (h === 'copy') navigator.clipboard.writeText(invite(S)).then(() => toast('Invite link copied', true), () => toast('Select the link and press Ctrl+C'));
     else if (h === 'themeReset') { $('#sTheme').value = UI.DEFAULT_THEME; sendSettings({ target: b }); }
     else if (h === 'score') { const p = S.players.find(x => x.id === pid), v = prompt('New score for ' + p.name, p.score); if (v !== null && v.trim() !== '' && !isNaN(+v)) send({ t: 'adjust', pid, delta: Math.round(+v) - p.score }); }

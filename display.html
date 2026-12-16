@@ -44,6 +44,8 @@
     status: ok => $('#conn').classList.toggle('hidden', ok),
     err: m => { $('#stage').innerHTML = `<p class="err center" style="font-size:2rem">${UI.esc(m.m)}</p>`; },
     state: s => { UI.sfx(prev, s); prev = s; render(s); },
+    closed: () => UI.leave('closed'),
+    lost: () => UI.lost(code),
   });
   function render(s) {
     $('#title').textContent = s.title;

@@ -296,6 +296,7 @@ function acknowledged(c) {
 }
 
 function push(room) {
+  if (rooms.get(room.code) !== room) return; // closed: a late timer has nothing to update
   room.lastActive = Date.now();
   const urgent = onScreen(room);
   // queue for everyone first, so the host's view already knows who is still loading
@@ -627,6 +628,7 @@ function scheduleBots(room) {
 /* ---------- connections ---------- */
 function onMessage(conn, m) {
   if (!m || typeof m.t !== 'string') return;
+  if (conn.ended) return;
   if (m.t === 'ack') return acknowledged(conn); // a piece of a file arrived
   if (!conn.room) {
     // Handshake messages
@@ -655,6 +657,10 @@ function onMessage(conn, m) {
       attach(room, conn, 'host', null, m.have);
       conn.send({ t: 'hello', role: 'host', code: room.code, token: room.hostToken });
       return push(room);
+    }
+    if (m.t === 'host:end') { // "Discard" on a game left running
+      if (m.token === room.hostToken) endRoom(room);
+      return;
     }
     if (m.t === 'display') {
       attach(room, conn, 'display', null, m.have);
@@ -706,8 +712,22 @@ function onMessage(conn, m) {
   }
 
   const room = conn.room;
-  if (conn.role === 'host') hostMsg(room, m);
+  if (conn.role === 'host' && m.t === 'host:end') endRoom(room);
+  else if (conn.role === 'host') hostMsg(room, m);
   else if (conn.role === 'player') playerMsg(room, conn, m);
+}
+
+// The host closed the game: tell every other screen, then forget the room
+function endRoom(room) {
+  clearTimeout(room.timer); clearTimeout(botTimers.get(room));
+  rooms.delete(room.code);
+  for (const c of room.conns) {
+    if (c.role === 'host') continue;
+    c.room = null; c.ended = true;
+    c.send({ t: 'closed' }); c.close();
+  }
+  room.conns.clear();
+  if (opts.onEnd) opts.onEnd();
 }
 
 function attach(room, conn, role, pid, have) {
