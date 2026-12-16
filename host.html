@@ -702,7 +702,7 @@
     }
     else if (h === 'money:submit') submitMoney();
     else if (h === 'money:done' && S.money.state === 'reveal' && S.money.board && S.money.board.some(r => r.cells.some(c => c.points === null)) && !confirm('Some answers haven’t been revealed. Move on anyway?')) return;
-    else if (/^(intro:next|bluff:next|bluff:reveal|timeline:next|wheel:next)$/.test(h)) {
+    else if (/^(intro:next|bluff:next|bluff:reveal|timeline:next|wheel:next|wheel:finish)$/.test(h)) {
       // ignore a double click, without greying out a button that may stay on screen
       if (Date.now() - lastStep > 400) { lastStep = Date.now(); send({ t: h }); }
     }

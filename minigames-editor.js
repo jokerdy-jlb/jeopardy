@@ -231,8 +231,8 @@
   const wheel = {
     name: 'Steal Wheel',
     blank: () => ({ type: 'wheel', who: 'all', segments: [seg('double'), seg('steal', 500), seg('gain', 300), seg('swap'), seg('lose', 200), seg('steal', 200), seg('nothing'), seg('gain', 1000)] }),
-    fix: s => ({ type: 'wheel', who: s.who === 'last' ? 'last' : 'all', segments: (s.segments || []).map(g => ({ effect: str(g.effect), amount: num(g.amount, 200), label: str(g.label) })) }),
-    render: s => `<div class="grid2">${field('Who spins', select('data-f="who"', s.who, [['all', 'Everyone, last place first'], ['last', 'Only last place']]), 2)}</div>
+    fix: s => ({ type: 'wheel', who: s.who === 'last' || s.who === 'host' ? s.who : 'all', segments: (s.segments || []).map(g => ({ effect: str(g.effect), amount: num(g.amount, 200), label: str(g.label) })) }),
+    render: s => `<div class="grid2">${field('Who spins', select('data-f="who"', s.who, [['all', 'Everyone, last place first'], ['last', 'Only last place'], ['host', 'Host decision: you pick during the game']]), 2)}</div>
       <p class="muted">Each slice of the wheel. Leave the label empty to name it automatically.</p>
       ${s.segments.map((g, i) => `<div class="row ans-row">${select(`data-f="effect" data-i="${i}" data-redraw aria-label="Effect"`, g.effect, EFFECTS)}
         ${usesAmount(g.effect) ? number(`data-f="amount" data-i="${i}" aria-label="Points"`, g.amount, 0, 1000000) : ''}

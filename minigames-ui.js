@@ -254,7 +254,8 @@
     stage(s) {
       const w = s.wheel, who = w.spinner ? esc(name(s, w.spinner)) : '';
       let h = `<div class="clue"><div class="meta">Steal Wheel${w.turns > 1 ? ` — spin ${w.turn + 1} of ${w.turns}` : ''}</div>` + wheelArt(w);
-      if (w.state === 'ready') h += `<div class="status gold">${who} is up!</div>`;
+      if (w.state === 'pick') h += '<div class="status gold">The host is choosing who spins…</div>';
+      else if (w.state === 'ready') h += `<div class="status gold">${who} is up!</div>`;
       else if (w.state === 'spinning') h += `<div class="status open">${who} is spinning…</div>`;
       else if (w.state === 'choose') h += `<div class="ans">${esc(w.segments[w.pick].label)}</div><div class="status gold">${who} is choosing a target…</div>`;
       else h += `<div class="ans">${esc(w.result)}</div>${who ? `<div class="muted">${who}</div>` : ''}`;
@@ -267,15 +268,22 @@
       else if (mine && w.state === 'choose') h += `<div class="msg"><b>${esc(w.segments[w.pick].label)}</b> — pick someone!</div>` +
         s.players.filter(p => p.id !== me.id).map(p => `<button class="primary" style="padding:1em" data-act="target" data-pid="${p.id}">${esc(p.name)} (${money(p.score)})</button>`).join('');
       else if (w.state === 'done') h += `<div class="msg"><b>${esc(name(s, w.spinner))}</b>: ${esc(w.result)}</div>`;
+      else if (w.state === 'pick') h += '<div class="msg">The host picks who spins…</div>';
       else h += `<div class="msg">${mine ? 'Spinning…' : esc(name(s, w.spinner)) + (w.state === 'ready' ? ' is up' : '’s turn')}</div>`;
       return h;
     },
     controls(s, h) {
       const w = s.wheel;
-      if (w.state === 'ready') return btn('primary', 'wheel:spin', `Spin for ${esc(name(s, w.spinner))} <kbd>Space</kbd>`) + btn('ghost', 'wheel:next', 'Skip');
+      const finish = style => btn(style, 'wheel:finish', h.nextLabel(s, 'Continue to '));
+      if (w.state === 'pick') {
+        return '<b style="width:100%;text-align:center">Who spins?</b>' + s.players.map(p =>
+          btn('primary', 'wheel:choose', `${esc(p.name)} (${money(p.score)})${w.spun[p.id] ? ` · spun ${w.spun[p.id]}×` : ''}`, `data-pid="${p.id}"`)).join('') + finish('ghost');
+      }
+      if (w.state === 'ready') return btn('primary', 'wheel:spin', `Spin for ${esc(name(s, w.spinner))} <kbd>Space</kbd>`) + btn('ghost', 'wheel:next', w.hostPicks ? 'Pick someone else' : 'Skip');
       if (w.state === 'spinning') return '<span class="muted">Spinning…</span>';
       if (w.state === 'choose') return '<b style="width:100%;text-align:center">Pick a target (or let them choose on their phone)</b>' +
         s.players.filter(p => p.id !== w.spinner).map(p => btn('primary', 'wheel:target', `${esc(p.name)} (${money(p.score)})`, `data-pid="${p.id}"`)).join('');
+      if (w.hostPicks) return btn('primary', 'wheel:next', 'Pick another spinner <kbd>Space</kbd>') + finish('ghost');
       return btn('primary', 'wheel:next', (w.turn + 1 < w.turns ? 'Next spinner ▶' : h.nextLabel(s, 'Continue to ')) + ' <kbd>Space</kbd>');
     },
     space: s => (s.wheel.state === 'ready' ? { t: 'wheel:spin' } : s.wheel.state === 'done' ? { t: 'wheel:next' } : null),

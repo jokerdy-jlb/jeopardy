@@ -437,12 +437,14 @@ return function createMinigames({ clamp, str, push, nextStage, addScore }) {
   function spin(room) {
     const m = room.mini;
     if (m.state !== 'ready') return;
+    m.spun[m.spinner] = (m.spun[m.spinner] || 0) + 1;
     m.state = 'spinning'; m.pick = Math.floor(Math.random() * stageOf(room).segments.length); m.spinStart = Date.now();
     after(room, SPIN_MS, () => landed(room));
   }
   function nextSpinner(room) {
     const m = room.mini;
     stopClock(room);
+    if (stageOf(room).who === 'host') return void Object.assign(m, { state: 'pick', spinner: null, pick: -1, result: '' });
     m.turn++;
     while (m.turn < m.order.length && !room.players.has(m.order[m.turn])) m.turn++;
     if (m.turn >= m.order.length) return nextStage(room);
@@ -455,17 +457,21 @@ return function createMinigames({ clamp, str, push, nextStage, addScore }) {
         const amount = int(g.amount, 0, 1000000, 200);
         return { effect: g.effect, amount, label: str(g.label, 24).trim() || effectLabel(g.effect, amount) };
       });
-      return segments.length > 1 ? { type: 'wheel', who: s.who === 'last' ? 'last' : 'all', segments } : null;
+      return segments.length > 1 ? { type: 'wheel', who: ['last', 'host'].includes(s.who) ? s.who : 'all', segments } : null;
     },
     start(room) {
       const ranked = connected(room).sort((a, b) => a.score - b.score); // furthest behind spins first
       const order = (stageOf(room).who === 'last' ? ranked.slice(0, 1) : ranked).map(p => p.id);
       room.phase = 'wheel';
-      room.mini = { state: order.length ? 'ready' : 'done', order, turn: 0, spinner: order[0] || null, pick: -1, spinStart: 0, result: order.length ? '' : 'Nobody to spin' };
+      room.mini = { state: order.length ? 'ready' : 'done', order, turn: 0, spinner: order[0] || null, pick: -1, spinStart: 0, result: order.length ? '' : 'Nobody to spin', spun: {} };
+      if (stageOf(room).who === 'host') Object.assign(room.mini, { state: 'pick', order: [], spinner: null, result: '' });
     },
     host(room, msg) {
-      const m = room.mini;
-      if (msg.t === 'wheel:spin') spin(room);
+      const m = room.mini, hostPicks = stageOf(room).who === 'host';
+      if (msg.t === 'wheel:choose') {
+        if (hostPicks && (m.state === 'pick' || m.state === 'done') && room.players.has(msg.pid)) Object.assign(m, { state: 'ready', spinner: msg.pid, pick: -1, result: '' });
+      } else if (msg.t === 'wheel:finish') { if (hostPicks && (m.state === 'pick' || m.state === 'done')) nextStage(room); }
+      else if (msg.t === 'wheel:spin') spin(room);
       else if (msg.t === 'wheel:target' && m.state === 'choose' && room.players.has(msg.pid) && msg.pid !== m.spinner) settle(room, msg.pid);
       else if (msg.t === 'wheel:next' && (m.state === 'done' || m.state === 'ready')) nextSpinner(room);
     },
@@ -478,7 +484,7 @@ return function createMinigames({ clamp, str, push, nextStage, addScore }) {
     view(room, v) {
       const m = room.mini;
       v.wheel = {
-        state: m.state, segments: stageOf(room).segments, spinner: m.spinner, turn: m.turn, turns: m.order.length,
+        state: m.state, segments: stageOf(room).segments, spinner: m.spinner, hostPicks: stageOf(room).who === 'host', spun: m.spun, turn: m.turn, turns: m.order.length,
         pick: m.state === 'ready' ? -1 : m.pick, spinStart: m.spinStart, spinMs: SPIN_MS, result: m.state === 'done' ? m.result : '',
       };
     },
