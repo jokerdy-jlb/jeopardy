@@ -26,14 +26,53 @@
   };
 
   /* ---------------- Guess the Song ---------------- */
-  const blankSong = () => ({ url: '', answer: '', points: 200, start: 0 });
+  const blankSong = () => ({ source: 'youtube', url: '', file: '', fileName: '', answer: '', points: 200, start: 0 });
+  const SOUND_TYPES = { mp3: 'audio/mpeg', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', wav: 'audio/wav', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac', weba: 'audio/webm', webm: 'audio/webm' };
+  const megabytes = chars => (chars * 0.75 / 1e6).toFixed(1) + ' MB';
+  const ready = o => (o.source === 'file' ? !!o.file : !!videoId(o.url));
+  // Reads a sound file into the game, after checking this browser can actually play it
+  async function readSound(file) {
+    const ext = file.name.split('.').pop().toLowerCase();
+    // Windows calls some .ogg files "video" or "application", so go by the extension then
+    const type = file.type.startsWith('audio/') ? file.type : SOUND_TYPES[ext];
+    if (!type) throw new Error('That is not a sound file. Try an MP3.');
+    if (file.size > 10e6) throw new Error('That file is too big (limit 10 MB).');
+    const data = await new Promise((done, fail) => {
+      const r = new FileReader();
+      r.onload = () => done('data:' + type + ';base64,' + String(r.result).split(',')[1]);
+      r.onerror = () => fail(new Error('Could not read that file.'));
+      r.readAsDataURL(file);
+    });
+    await new Promise((done, fail) => {
+      const a = new Audio();
+      a.onloadedmetadata = done;
+      a.onerror = () => fail(new Error('This browser can’t play that file. Try an MP3.'));
+      setTimeout(done, 8000);
+      a.src = data;
+    });
+    return data;
+  }
+  // "Test" in the maker: one song at a time, from its start point
+  let preview = null, previewSrc = '';
+  UI.stopPreview = () => { if (preview) preview.pause(); preview = null; previewSrc = ''; };
+  function togglePreview(o, i) {
+    const same = previewSrc === o.file;
+    UI.stopPreview();
+    if (same) return;
+    preview = new Audio(o.file); previewSrc = o.file;
+    preview.currentTime = o.start;
+    preview.onended = () => { UI.stopPreview(); const b = document.querySelector('[data-act="testSong"][data-i="' + i + '"]'); if (b) b.textContent = '▶ Test'; };
+    preview.play().catch(() => {});
+  }
+  const fileBox = (o, i) => `<div class="row"><label class="btn upload">⬆ ${o.file ? 'Change' : 'Upload'}<input type="file" accept="audio/*,.mp3,.ogg,.oga,.opus,.wav,.m4a,.aac,.flac" data-song="${i}" class="hidden"></label>
+    ${o.file ? `<button type="button" class="small ghost" data-act="testSong" data-i="${i}">${previewSrc === o.file ? '⏹ Stop' : '▶ Test'}</button><span class="note">${esc(o.fileName || 'Uploaded sound')} (${megabytes(o.file.length)})</span>` : '<span class="note">MP3, OGG, WAV or M4A, up to 10 MB. MP3 plays on every device.</span>'}</div>`;
   const linkNote = url => (!url.trim() ? '' : videoId(url) ? '<span style="color:var(--good)">✔ YouTube video found</span>' : '<span style="color:var(--bad)">✘ not a YouTube video link</span>');
   const song = {
     name: 'Guess the Song',
     blank: () => ({ type: 'song', mode: 'buzz', playSecs: 20, penalty: 100, songs: [blankSong()] }),
     fix: s => ({
       type: 'song', mode: s.mode === 'guess' ? 'guess' : 'buzz', playSecs: num(s.playSecs, 20), penalty: num(s.penalty, 100),
-      songs: (s.songs && s.songs.length ? s.songs : [blankSong()]).map(o => ({ url: str(o.url), answer: str(o.answer), points: num(o.points, 200), start: num(o.start, 0) })),
+      songs: (s.songs && s.songs.length ? s.songs : [blankSong()]).map(o => ({ source: o.source === 'file' ? 'file' : 'youtube', url: str(o.url), file: str(o.file), fileName: str(o.fileName), answer: str(o.answer), points: num(o.points, 200), start: num(o.start, 0) })),
     }),
     render: s => `<div class="grid2">
         ${field('How players answer', select('data-f="mode" data-redraw', s.mode, [['buzz', 'Buzz in while it plays'], ['guess', 'Everyone types a guess after a clip']]), 2)}
@@ -41,7 +80,8 @@
       </div>
       <p class="muted">You judge who is right. With typed guesses you also choose what each one is worth.</p>
       ${s.songs.map((o, i) => `<div class="item"><div class="grid2">
-        ${field('YouTube link', text(`data-f="url" data-i="${i}" placeholder="https://youtu.be/…"`, o.url, 200) + `<small id="ln-${i}">${linkNote(o.url)}</small>`, 2)}
+        ${field('Song from', select(`data-f="source" data-i="${i}" data-redraw`, o.source, [['youtube', 'YouTube video'], ['file', 'Sound file (no ads)']]), 2)}
+        ${o.source === 'file' ? field('Sound file', fileBox(o, i), 2) : field('YouTube link', text(`data-f="url" data-i="${i}" placeholder="https://youtu.be/…"`, o.url, 200) + `<small id="ln-${i}">${linkNote(o.url)}</small>`, 2)}
         ${field('Answer (shown to you)', text(`data-f="answer" data-i="${i}" placeholder="Title – artist"`, o.answer, 200), 2)}
         ${field('Points', number(`data-f="points" data-i="${i}"`, o.points, 0, 100000))}
         ${field('Start at (seconds)', number(`data-f="start" data-i="${i}"`, o.start, 0, 36000))}
@@ -50,20 +90,31 @@
     input(s, el) {
       const f = el.dataset.f, i = el.dataset.i;
       if (i === undefined) { s[f] = f === 'playSecs' || f === 'penalty' ? num(el.value, 0) : el.value; return; }
-      s.songs[i][f] = f === 'url' || f === 'answer' ? el.value : num(el.value, 0);
+      s.songs[i][f] = f === 'url' || f === 'answer' || f === 'source' ? el.value : num(el.value, 0);
+      if (f === 'source') UI.stopPreview();
       if (f === 'url') document.getElementById('ln-' + i).innerHTML = linkNote(el.value);
     },
     click(s, el) {
       if (el.dataset.act === 'addSong' && s.songs.length < 40) s.songs.push(blankSong());
-      if (el.dataset.act === 'delSong') s.songs.splice(+el.dataset.i, 1);
+      if (el.dataset.act === 'delSong') { UI.stopPreview(); s.songs.splice(+el.dataset.i, 1); }
+      if (el.dataset.act === 'testSong') togglePreview(s.songs[+el.dataset.i], +el.dataset.i);
+    },
+    async change(s, input) {
+      const o = s.songs[+input.dataset.song], f = input.files[0];
+      if (!o || !f) return;
+      UI.stopPreview();
+      o.file = await readSound(f); o.fileName = f.name.slice(0, 100);
     },
     problems(s, where) {
-      const good = s.songs.filter(o => videoId(o.url)), bad = s.songs.filter(o => o.url.trim() && !videoId(o.url)).length;
-      const warn = [];
-      if (!good.length) warn.push(where + ' has no working YouTube link, so it will be skipped.');
+      const good = s.songs.filter(ready), bad = s.songs.filter(o => o.source !== 'file' && o.url.trim() && !videoId(o.url)).length;
+      const empty = s.songs.filter(o => o.source === 'file' && !o.file).length;
+      const warn = [], block = [];
+      if (!good.length) warn.push(where + ' has no YouTube link or sound file, so it will be skipped.');
       else if (bad) warn.push(where + ': ' + bad + ' link(s) aren’t YouTube videos and will be skipped.');
+      if (good.length && empty) warn.push(where + ': ' + empty + ' song(s) have no sound file and will be skipped.');
       if (good.some(o => !o.answer.trim())) warn.push(where + ' has songs without an answer written down.');
-      return { warn, block: [] };
+      if (s.songs.reduce((n, o) => n + (o.source === 'file' ? o.file.length : 0), 0) > 100e6) block.push(where + ' has more than 75 MB of sound files. Use shorter clips.');
+      return { warn, block };
     },
   };
 

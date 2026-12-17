@@ -117,6 +117,34 @@ function addScore(room, p, amount) {
   if (rulesOf(room).negative === false) p.score = Math.max(Math.min(before, 0), p.score);
   return p.score - before;
 }
+// What each player did, for the awards at the end
+const statOf = (room, pid) => ((room.stats = room.stats || {})[pid] = room.stats[pid] || { right: 0, wrong: 0, streak: 0, best: 0, fast: null, bet: 0 });
+function tally(room, pid, right, wager) {
+  if (!room.players.has(pid)) return;
+  const st = statOf(room, pid);
+  if (right) { st.right++; st.streak++; st.best = Math.max(st.best, st.streak); } else { st.wrong++; st.streak = 0; }
+  if (wager) st.bet = Math.max(st.bet, wager);
+}
+// Who gets which award. Players who tie share it; nothing is awarded in a game with a single player.
+function awardsOf(room) {
+  if (room.players.size < 2) return [];
+  const rows = [...room.players.keys()].map(id => ({ id, ...statOf(room, id) }));
+  const out = [];
+  const give = (id, n, list) => { if (list.length) out.push({ id, n, pids: list.map(r => r.id) }); };
+  const best = (id, floor, score, pool) => {
+    const ok = (pool || rows).filter(r => score(r) >= floor);
+    const top = Math.max(...ok.map(score));
+    give(id, top, ok.filter(r => score(r) === top));
+  };
+  const quick = rows.filter(r => r.fast !== null);
+  if (quick.length) { const t = Math.min(...quick.map(r => r.fast)); give('fast', t, quick.filter(r => r.fast === t)); }
+  const right = rows.filter(r => r.right >= 1), most = Math.max(0, ...right.map(r => r.right));
+  const sharp = right.filter(r => r.right === most), fewest = Math.min(...sharp.map(r => r.wrong));
+  give('right', most, sharp.filter(r => r.wrong === fewest));
+  best('streak', 3, r => r.best);
+  best('bet', 1, r => r.bet);
+  return out;
+}
 // A team counts as connected while any of its people are
 function refreshTeams(room) {
   for (const t of room.players.values()) {
@@ -192,6 +220,8 @@ function view(room, role, pid, conn) {
   }
   const mini = MINIGAMES[stageOf(room).type];
   if (room.mini && mini && mini.view) mini.view(room, v, role, pid);
+  if (room.phase === 'over') v.awards = awardsOf(room);
+  if (host) { const u = undoStacks.get(room); v.undo = u && u.length ? u[u.length - 1].t : null; }
   if (host) v.ddKeys = board.cats.flatMap((c, ci) => c.clues.map((q, ri) => (q.dd ? ci + ',' + ri : null))).filter(Boolean);
   const cur = room.cur;
   if (cur) {
@@ -260,8 +290,8 @@ function feed(room, c, urgent) {
   if (!c.has) c.has = new Set();
   if (!c.queue) { c.queue = []; c.inflight = 0; c.total = 0; c.sent = 0; }
   for (const item of manifest(room)) {
-    // clue sound/video only goes to phones when they are meant to play it
-    if (c.has.has(item.key) || (item.media && c.role === 'player' && !room.settings.songOnPlayers)) continue;
+    // sound and video only go to phones when they are meant to play them; the TV never plays the songs
+    if (c.has.has(item.key) || (item.media && c.role === 'player' && !room.settings.songOnPlayers) || (item.media === 'song' && c.role === 'display')) continue;
     c.has.add(item.key);
     c.queue.push({ item, at: 0 });
     if (item.data) c.total += item.data.length;
@@ -324,7 +354,7 @@ function startClock(cur, secs) {
 function openBuzz(room) {
   const cur = room.cur;
   clearTimeout(room.timer);
-  cur.state = 'open'; cur.buzzer = null; cur.countdown = false;
+  cur.state = 'open'; cur.buzzer = null; cur.countdown = false; cur.openedAt = Date.now();
   playMedia(cur);
   startClock(cur, room.settings.buzzSecs);
   if (cur.deadline) revealAtDeadline(room);
@@ -333,14 +363,15 @@ function openBuzz(room) {
 function revealAtDeadline(room) {
   clearTimeout(room.timer);
   room.timer = setTimeout(() => {
-    if (room.cur && room.cur.state === 'open') { reveal(room, 'none'); push(room); }
+    if (room.cur && room.cur.state === 'open') { const step = stepOf(room, 'timeout'); reveal(room, 'none'); keep(room, step); push(room); }
   }, Math.max(0, room.cur.deadline - Date.now()) + 50);
 }
 
-function doBuzz(room, pid) {
+function doBuzz(room, pid, forThem) {
   const cur = room.cur;
   if (!cur || cur.state !== 'open' || cur.tried.includes(pid) || !room.players.has(pid)) return;
   clearTimeout(room.timer);
+  if (!forThem && cur.openedAt) { const st = statOf(room, pid), ms = Math.max(0, Date.now() - cur.openedAt); if (st.fast === null || ms < st.fast) st.fast = ms; }
   cur.state = 'buzzed'; cur.buzzer = pid;
   pauseMedia(cur);
   startClock(cur, room.settings.answerSecs);
@@ -370,7 +401,7 @@ function placeWager(room, amount, pid) {
 // Every kind of minigame. A new one goes here: start() sets room.phase,
 // and it calls nextStage() when it is over.
 const MINIGAMES = {
-  ...createMinigames({ clamp, str, push, nextStage, addScore }),
+  ...createMinigames({ clamp, str, push, nextStage, addScore, asset }),
   final: {
     name: 'Final Jeopardy',
     clean: s => (str(s.q, 600).trim() ? { type: 'final', cat: str(s.cat, 40), q: str(s.q, 600), a: str(s.a, 300), floor: whole(s.floor, 0, 1000000, 0) } : null),
@@ -397,10 +428,56 @@ function nextStage(room) {
   if (room.phase === 'board' && ps.length) room.control = ps.reduce((low, p) => (p.score < low.score ? p : low)).id;
 }
 
+/* ---------- undo ----------
+   Before every host action that changes the game, the game is remembered. Undo puts the last
+   one back: scores, clues, minigame progress and the clock. The people in the room stay as they are. */
+const undoStacks = new WeakMap(); // kept outside the room so it isn't saved with it
+const UNDO_LIMIT = 40, NO_UNDO = /^(settings|kick|kickMember|moveMember|media:)/;
+const gameState = room => ({
+  phase: room.phase, stage: room.stage, control: room.control, intro: room.intro, used: [...room.used],
+  cur: room.cur, final: room.final, mini: room.mini, stats: room.stats,
+  scores: Object.fromEntries([...room.players.values()].map(p => [p.id, p.score])),
+});
+// A copy that shares the (possibly huge) uploaded files instead of duplicating them
+function dup(v) {
+  if (Array.isArray(v)) return v.map(dup);
+  if (v && typeof v === 'object') { const o = {}; for (const k of Object.keys(v)) o[k] = dup(v[k]); return o; }
+  return v;
+}
+const fingerprint = room => JSON.stringify(gameState(room), (k, v) => (typeof v === 'string' && v.length > 200 ? v.length + v.slice(0, 40) : v));
+function undo(room) {
+  const stack = undoStacks.get(room), s = stack && stack.pop();
+  if (!s) return;
+  const g = s.state, now = Date.now();
+  clearTimeout(room.timer);
+  Object.assign(room, { phase: g.phase, stage: g.stage, intro: g.intro, used: new Set(g.used), cur: g.cur, final: g.final, mini: g.mini, stats: g.stats });
+  room.control = room.players.has(g.control) ? g.control : room.players.has(room.control) ? room.control : null;
+  for (const [pid, score] of Object.entries(g.scores)) { const p = room.players.get(pid); if (p) p.score = score; }
+  // a clock that ran out in the meantime starts over, so undoing doesn't instantly end the clue again
+  for (const t of [room.cur, room.mini]) if (t && t.deadline && t.deadline < now && t.total) t.deadline = now + t.total;
+  if (room.mini && MINIGAMES[room.phase].restore) MINIGAMES[room.phase].restore(room);
+  if (room.cur && room.cur.state === 'open' && room.cur.deadline) revealAtDeadline(room);
+  push(room);
+}
+const stepOf = (room, t) => ({ state: dup(gameState(room)), print: fingerprint(room), t });
+function keep(room, step) { // something changed, so it can be taken back
+  if (fingerprint(room) === step.print) return;
+  const stack = undoStacks.get(room) || [];
+  stack.push(step);
+  if (stack.length > UNDO_LIMIT) stack.shift();
+  undoStacks.set(room, stack);
+}
 function hostMsg(room, m) {
+  if (m.t === 'undo') return undo(room);
+  const step = NO_UNDO.test(m.t) ? null : stepOf(room, m.t);
+  hostAct(room, m);
+  if (step) keep(room, step);
+  push(room);
+}
+function hostAct(room, m) {
   const cur = room.cur;
   if (opts.onHostMessage && opts.onHostMessage(m)) return;
-  if (room.mini && m.t.startsWith(room.phase + ':')) { MINIGAMES[room.phase].host(room, m); return push(room); }
+  if (room.mini && m.t.startsWith(room.phase + ':')) { MINIGAMES[room.phase].host(room, m); return; }
   switch (m.t) {
     case 'start':
       if (room.phase !== 'lobby') return;
@@ -443,7 +520,7 @@ function hostMsg(room, m) {
       startClock(cur, room.settings.lastCallSecs || 5);
       revealAtDeadline(room);
       break;
-    case 'buzzFor': if (cur && cur.state === 'open') doBuzz(room, m.pid); break;
+    case 'buzzFor': if (cur && cur.state === 'open') doBuzz(room, m.pid, true); break;
     case 'wager': {
       if (!cur || cur.state !== 'wager') return;
       placeWager(room, Math.round(+m.amount || 0), room.players.has(room.control) ? room.control : null);
@@ -453,6 +530,7 @@ function hostMsg(room, m) {
       if (!cur || cur.state !== 'buzzed') return;
       const p = room.players.get(cur.buzzer);
       const amt = cur.dd ? cur.wager : cur.v;
+      if (p) tally(room, p.id, !!m.correct, cur.dd ? cur.wager : 0);
       if (m.correct) {
         if (p) { addScore(room, p, amt); room.control = p.id; }
         reveal(room, 'correct');
@@ -467,7 +545,7 @@ function hostMsg(room, m) {
     }
     case 'reveal': if (cur && cur.state !== 'answer') reveal(room, 'none'); break;
     case 'next': if (cur && cur.state === 'answer') { room.cur = null; room.phase = 'board'; } break;
-    case 'adjust': { const p = room.players.get(m.pid); if (p) p.score += clamp(Math.round(+m.delta || 0), -100000, 100000); break; }
+    case 'adjust': { const p = room.players.get(m.pid); if (p) p.score += clamp(Math.round(+m.delta || 0), -1e9, 1e9); break; }
     case 'setControl': if (room.players.has(m.pid)) room.control = m.pid; break;
     case 'kick': {
       const p = !teamMode(room) && room.players.get(m.pid);
@@ -499,19 +577,19 @@ function hostMsg(room, m) {
       const f = room.final, rv = f && f.revealed[m.pid], p = room.players.get(m.pid);
       if (!rv || rv.correct !== null || !p) return;
       rv.correct = !!m.correct;
+      tally(room, p.id, rv.correct, rv.wager);
       addScore(room, p, m.correct ? rv.wager : -rv.wager);
       break;
     }
     case 'end': if (room.phase.startsWith('final')) nextStage(room); break;
     case 'restart': {
       clearTimeout(room.timer);
-      room.used.clear(); room.cur = null; room.final = null; room.mini = null; room.phase = 'lobby'; room.stage = 0;
+      room.used.clear(); room.cur = null; room.final = null; room.mini = null; room.phase = 'lobby'; room.stage = 0; room.stats = {};
       for (const p of room.players.values()) p.score = rulesOf(room).startScore || 0;
       break;
     }
     default: return;
   }
-  push(room);
 }
 
 function playerMsg(room, conn, m) {
@@ -640,7 +718,7 @@ function onMessage(conn, m) {
       try { board = cleanBoard(m.board); } catch (e) { return conn.send({ t: 'err', m: e.message }); }
       const room = {
         code: newCode(), hostToken: rid(), board, settings: cleanSettings(m.settings, DEFAULT_SETTINGS),
-        players: new Map(), members: new Map(), used: new Set(), stage: 0, phase: 'lobby', control: null, cur: null, final: null, mini: null,
+        players: new Map(), members: new Map(), used: new Set(), stage: 0, phase: 'lobby', control: null, cur: null, final: null, mini: null, stats: {},
         conns: new Set(), timer: null, lastActive: Date.now(),
       };
       board.rules.teams.forEach((name, i) => room.players.set('team' + i, { id: 'team' + i, name, score: board.rules.startScore, token: null, conn: null }));
@@ -773,6 +851,7 @@ function restore(data) {
     room.stage = String(room.phase).startsWith('final') ? Math.min(1, room.board.stages.length - 1) : 0;
   }
   room.stage = room.stage || 0;
+  room.stats = room.stats || {};
   if (room.test) { // placeholders come back with the game
     for (const x of [...room.players.values(), ...room.members.values()]) if (x.bot) x.conn = botConn;
     if (teamMode(room)) refreshTeams(room);

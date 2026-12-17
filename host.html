@@ -52,6 +52,10 @@
   .srow b { width: 9em; font-weight: 600; }
   .note { font-size: .85rem; color: var(--muted); margin-top: 4px; }
   .prow.member { padding-left: 1.4em; font-size: .9rem; }
+  .sedit { margin: 0 0 .5em; padding: .5em; background: #0005; border-radius: 8px; display: grid; gap: .4em; }
+  .sedit .qb { display: flex; gap: .3em; flex-wrap: wrap; align-items: center; }
+  .sedit .qb button { flex: 1; min-width: 3.4em; }
+  .sedit input { flex: 2; min-width: 6em; width: 6em; }
   .upload { background: var(--panel2); padding: .25em .6em; font-size: .85rem; border-radius: 7px; cursor: pointer; margin: 0; text-transform: none; letter-spacing: 0; color: var(--text); }
   #miniEd .ans-row { flex-wrap: nowrap; margin-top: 6px; }
   #miniEd .ans-row input[type=number] { width: 6em; }
@@ -174,6 +178,7 @@
     <span class="muted">Code <b id="gCode" style="color:var(--gold);letter-spacing:.2em"></b></span>
     <b id="gTest" class="hidden" style="background:var(--bad);color:#fff;border-radius:6px;padding:.1em .6em">TEST GAME · placeholder players</b>
     <a class="btn" id="aDisplay" target="_blank" style="text-decoration:none;background:var(--panel2);padding:.4em .9em;border-radius:8px;color:var(--text)">📺 Open TV display</a>
+    <button class="ghost small" id="bUndo" data-h="undo" disabled>↶ Undo</button>
     <button class="ghost small" id="bMute">🔊</button>
     <button class="ghost small" data-h="editor">End game</button>
   </div>
@@ -198,7 +203,7 @@
         <label class="opt grow" style="margin:0"><input type="color" id="sTheme" value="#1c2fc4"> Theme color</label>
         <button class="small ghost" data-h="themeReset">Reset</button>
       </div>
-      <p class="muted" style="font-size:.85rem;margin-bottom:0">Shortcuts: <kbd>Space</kbd> open buzzers / next · <kbd>T</kbd> last-call timer · <kbd>Y</kbd> correct · <kbd>N</kbd> incorrect · click a score to edit it · ★ gives control</p>
+      <p class="muted" style="font-size:.85rem;margin-bottom:0">Shortcuts: <kbd>Space</kbd> open buzzers / next · <kbd>T</kbd> last-call timer · <kbd>Y</kbd> correct · <kbd>N</kbd> incorrect · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo · ✎ edits a score · ★ gives control</p>
     </aside>
   </div>
 </div>
@@ -354,6 +359,7 @@
     if (c) { B.look.sounds[c.dataset.clear] = ''; loadSettings(); draft(); }
   });
   function loadStage() { // after switching to another board or minigame
+    UI.stopPreview();
     const s = R(), isBoard = s.type === 'board';
     $('#boardEd').classList.toggle('hidden', !isBoard);
     $('#miniCard').classList.toggle('hidden', isBoard);
@@ -540,6 +546,7 @@
     if (!test && warnings.length && !confirm(warnings.join('\n') + '\nStart anyway?')) return;
     $('#eErr').textContent = '';
     testing = test;
+    UI.stopPreview();
     endSaved(); // a new game replaces one that was left running
     session = null; connect();
   }
@@ -623,6 +630,10 @@
     return UI.mini[s.phase] ? UI.mini[s.phase].controls(s, { nextLabel }) : '';
   }
 
+  // Fix a score by hand: nudge it, add or take away an amount, or set it exactly
+  let scoreFor = null;
+  const scoreEditor = p => `<div class="sedit"><div class="qb">${[-500, -100, 100, 500].map(n => `<button class="small ${n < 0 ? 'bad' : 'good'}" data-h="bump" data-pid="${p.id}" data-delta="${n}">${n < 0 ? '−' : '+'}${Math.abs(n)}</button>`).join('')}</div>
+    <div class="qb"><input id="se" type="number" step="1" data-enter="score:add" placeholder="Amount" aria-label="Amount for ${esc(p.name)}"><button class="small" data-h="scoreAdd" data-pid="${p.id}" title="Add this amount (use a minus to take points away)">Add</button><button class="small" data-h="scoreSet" data-pid="${p.id}" title="Make the score exactly this">Set to</button><button class="small ghost" data-h="score" data-pid="${p.id}">Done</button></div></div>`;
   function players(s) {
     const cur = s.cur || s.song || s.blank;
     if (!s.players.length) return '<div class="muted">Nobody yet. Share the code!</div>';
@@ -632,9 +643,10 @@
     return s.players.map(p => {
       const c = ['prow']; if (cur && cur.state === 'buzzed' && cur.buzzer === p.id) c.push('buzzed'); if (cur && cur.tried.includes(p.id)) c.push('tried');
       return `<div class="${c.join(' ')}"><span class="dot ${p.connected ? '' : 'off'}"></span><b>${esc(p.name)}</b>
-        <span class="sc ${p.score < 0 ? 'neg' : ''}" data-h="score" data-pid="${p.id}" title="Click to edit score">${money(p.score)}</span>
+        <span class="sc ${p.score < 0 ? 'neg' : ''}" data-h="score" data-pid="${p.id}" title="Edit score">${money(p.score)}</span>
+        <button class="small ghost ${scoreFor === p.id ? 'on' : ''}" data-h="score" data-pid="${p.id}" title="Edit score" aria-label="Edit score of ${esc(p.name)}">✎</button>
         <button class="small ghost ${s.control === p.id ? 'on' : ''}" data-h="setControl" data-pid="${p.id}" title="Give control">★</button>
-        ${s.teams ? '' : `<button class="small ghost" data-h="kick" data-pid="${p.id}" title="Remove player">✕</button>`}</div>` + mates(p.id);
+        ${s.teams ? '' : `<button class="small ghost" data-h="kick" data-pid="${p.id}" title="Remove player">✕</button>`}</div>` + (scoreFor === p.id ? scoreEditor(p) : '') + mates(p.id);
     }).join('');
   }
 
@@ -652,13 +664,19 @@
       note('Makes a public link for friends anywhere, such as over Discord. The first time, it downloads Cloudflare’s tunnel tool (56 MB). Cloudflare’s terms of use apply.');
   }
 
+  const UNDOS = { judge: 'the judging', finalJudge: 'the Final Jeopardy judging', pick: 'picking the clue', reveal: 'revealing the answer', next: 'going back to the board', advance: 'moving to the next round',
+    adjust: 'the score change', restart: 'the reset', end: 'finishing Final Jeopardy', finalClue: 'showing the Final clue', finalReveal: 'revealing the answers', finalShow: 'showing an answer', finalAnswer: 'showing the correct answer', 'intro:next': 'the category slide', 'intro:skip': 'skipping the categories', timeout: 'the time running out', setControl: 'giving control', start: 'starting the game', open: 'opening the buzzers', lock: 'locking the buzzers', countdown: 'the timer' };
+  const undoNow = () => { if (S && S.undo) { toast('Undid ' + (UNDOS[S.undo] || 'your last step'), true); send({ t: 'undo' }); } };
   function renderGame(s) {
     $('#gTitle').textContent = s.title; $('#gCode').textContent = s.code;
     $('#gTest').classList.toggle('hidden', !s.test);
     $('#aDisplay').href = 'display.html?code=' + s.code;
     UI.setHTML($('#stage'), UI.stage(s, { pick: s.phase === 'board' }));
     UI.setHTML($('#controls'), controls(s));
+    if (scoreFor && !s.players.some(p => p.id === scoreFor)) scoreFor = null;
     UI.setHTML($('#players'), players(s));
+    $('#bUndo').disabled = !s.undo;
+    $('#bUndo').title = s.undo ? 'Undo ' + (UNDOS[s.undo] || 'your last step') + ' (Ctrl+Z)' : 'Nothing to undo yet';
     UI.setHTML($('#online'), online(s));
     if (document.activeElement !== $('#sBuzz')) $('#sBuzz').value = s.settings.buzzSecs;
     if (document.activeElement !== $('#sAns')) $('#sAns').value = s.settings.answerSecs;
@@ -685,10 +703,20 @@
     if (d.change === 'song:secs') { send({ t: 'song:secs', secs: e.target.value }); e.target.blur(); }
     if (d.match !== undefined) { send({ t: 'money:match', pid: d.pid, qi: +d.qi, match: +e.target.value }); e.target.blur(); }
   });
-  $('#game').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset.enter === 'money:submit') submitMoney(); });
+  $('#game').addEventListener('keydown', e => {
+    if (e.key !== 'Enter') return;
+    if (e.target.dataset.enter === 'money:submit') submitMoney();
+    if (e.target.dataset.enter === 'score:add' && scoreFor) applyScore(false, scoreFor);
+  });
   $('#sTheme').oninput = () => UI.theme($('#sTheme').value); // live preview while picking
   $('#bMute').onclick = () => { UI.muted = !UI.muted; $('#bMute').textContent = UI.muted ? '🔇' : '🔊'; };
 
+  function applyScore(exact, pid) {
+    const i = $('#se'), n = i && i.value.trim() !== '' ? Math.round(+i.value) : NaN, p = S && S.players.find(x => x.id === pid);
+    if (!p || !Number.isFinite(n)) return toast('Type an amount first');
+    send({ t: 'adjust', pid, delta: exact ? n - p.score : n });
+    i.value = '';
+  }
   let lastStep = 0;
   document.addEventListener('click', e => {
     if (!S) return;
@@ -700,7 +728,10 @@
     if (h === 'editor') { if (confirm('End this game and go back to the editor? Players will be disconnected.')) { send({ t: 'host:end' }); localStorage.removeItem(HOST_KEY); session = null; showEditor(); } }
     else if (h === 'copy') navigator.clipboard.writeText(invite(S)).then(() => toast('Invite link copied', true), () => toast('Select the link and press Ctrl+C'));
     else if (h === 'themeReset') { $('#sTheme').value = UI.DEFAULT_THEME; sendSettings({ target: b }); }
-    else if (h === 'score') { const p = S.players.find(x => x.id === pid), v = prompt('New score for ' + p.name, p.score); if (v !== null && v.trim() !== '' && !isNaN(+v)) send({ t: 'adjust', pid, delta: Math.round(+v) - p.score }); }
+    else if (h === 'undo') undoNow();
+    else if (h === 'score') { scoreFor = scoreFor === pid ? null : pid; renderGame(S); const i = $('#se'); if (i) i.focus(); }
+    else if (h === 'bump') send({ t: 'adjust', pid, delta: +b.dataset.delta });
+    else if (h === 'scoreAdd' || h === 'scoreSet') applyScore(h === 'scoreSet', pid);
     else if (h === 'kick') { if (confirm('Remove ' + UI.name(S, pid) + ' from the game?')) send({ t: 'kick', pid }); }
     else if (h === 'restart') { if (confirm('Reset all scores and clues?')) send({ t: 'restart' }); }
     else if (h === 'wager') { const n = parseInt(($('#hw') || {}).value, 10); if (!isNaN(n)) send({ t: 'wager', amount: n }); }
@@ -718,6 +749,7 @@
     else send({ t: h, pid, mid: b.dataset.mid, restart: !!b.dataset.restart, qi: +b.dataset.qi, points: b.dataset.points, correct: b.dataset.correct === '1' });
   });
   addEventListener('keydown', e => {
+    if (S && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); return undoNow(); }
     if (!S || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) || e.ctrlKey || e.metaKey) return;
     const cur = S.cur;
     if (e.code === 'Space') {

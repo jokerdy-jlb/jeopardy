@@ -28,17 +28,19 @@ Want to try it alone first? **Test game** fills the room with placeholder player
 - Buzz and answer time limits, or no limit so the host decides
 - Starting score, wrong-answer penalties and wager limits
 - Optionally open the buzzers right away, or hide the clue when someone buzzes
+- Undo your last step, and fix any score by hand
 
 **Make it look like yours**
 - Theme color, font and background picture
 - Your own buzzer, right, wrong and game-over sounds
+- A podium, confetti and awards at the end of the game
 
 ## Minigames
 
 | Minigame | How it works |
 | --- | --- |
 | Final Jeopardy | Everyone wagers and writes an answer |
-| Guess the Song | A YouTube song plays; buzz in or type a guess |
+| Guess the Song | A song plays from YouTube or your own sound file; buzz in or type a guess |
 | Fast Money | Survey-style questions where each answer is worth points |
 | Guess the Blank | Pictures get more obvious, and worth less, until someone gets it |
 | Steal Wheel | Spin to gain, lose, steal or swap points |
@@ -52,7 +54,8 @@ Games are saved in your browser, on your computer. Use **Export** to keep a back
 ## Troubleshooting
 
 - **A friend can't connect.** Some school, work and mobile networks block direct connections between players. Try a different network.
-- **A song won't play.** Some YouTube videos can't be played on other sites. Pick a different upload of the song. YouTube may also show ads first.
+- **A song won't play.** Some YouTube videos can't be played on other sites. Pick a different upload of the song, or upload a sound file instead.
+- **Ads play before a song.** That comes from YouTube. Upload a sound file (MP3 works everywhere, up to 10 MB) to avoid them.
 
 ## How it works
 

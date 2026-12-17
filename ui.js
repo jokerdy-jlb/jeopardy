@@ -35,7 +35,7 @@
   UI.images = {};
   const pieces = {};
   const showImages = root => root.querySelectorAll('img[data-img]').forEach(i => { const src = UI.images[i.dataset.img]; if (src && i.getAttribute('src') !== src) i.src = src; });
-  const arrived = (key, src) => { UI.images[key] = src; showImages(document); if (UI.last) UI.look(UI.last); };
+  const arrived = (key, src) => { UI.images[key] = src; showImages(document); if (UI.last) { UI.look(UI.last); if (UI.song) UI.song.update(UI.last); } };
   UI.addImage = m => {
     const p = pieces[m.key] || (pieces[m.key] = { parts: [], got: 0 });
     p.parts[m.i] = m.data; p.got++;
@@ -255,6 +255,39 @@
 
   const timer = (deadline, total) => `<div class="timer"><i data-deadline="${deadline}" data-total="${total}"></i></div>`;
 
+  /* ---------- the end of the game: podium, awards, confetti ---------- */
+  const AWARDS = {
+    fast: { icon: '⚡', title: 'Fastest finger', note: n => (n / 1000).toFixed(2) + ' seconds to buzz' },
+    right: { icon: '🎯', title: 'Sharpshooter', note: n => n + ' correct answer' + (n === 1 ? '' : 's') },
+    streak: { icon: '🔥', title: 'Hot streak', note: n => n + ' right in a row' },
+    bet: { icon: '🎲', title: 'High roller', note: n => money(n) + ' on the line' },
+  };
+  const CONFETTI = ['#ffcc33', '#ff4d5e', '#2ecc71', '#3aa0ff', '#ff8a3d', '#c77dff'];
+  UI.ending = s => {
+    const sorted = [...s.players].sort((a, b) => b.score - a.score);
+    const rank = sorted.map((p, i) => 1 + sorted.findIndex(q => q.score === p.score));
+    const top = sorted.length ? sorted[0].score : 0;
+    const champs = sorted.filter(p => p.score === top);
+    const win = top > 0 || sorted.length === 1 ? champs : [];
+    const first3 = sorted.slice(0, 3).map((p, i) => ({ p, r: rank[i] }));
+    // 2nd place on the left, 1st in the middle, 3rd on the right
+    const order = [first3[1], first3[0], first3[2]].filter(Boolean);
+    const place = r => ['', '1st', '2nd', '3rd'][r] || r + 'th';
+    const names = list => list.map(p => esc(p.name)).join(' & ');
+    const mates = p => (s.teams ? `<div class="mates">${s.members.filter(m => m.team === p.id).map(m => esc(m.name)).join(', ')}</div>` : '');
+    const confetti = win.length ? '<div class="confetti" aria-hidden="true">' + Array.from({ length: 44 }, (_, i) =>
+      `<i style="--x:${(i * 37 + 11) % 100}%;--d:${((i * 7) % 11) * 0.28}s;--t:${3.2 + (i % 5) * 0.55}s;--c:${CONFETTI[i % CONFETTI.length]};--r:${(i % 2 ? 1 : -1) * (180 + (i % 4) * 90)}deg"></i>`).join('') + '</div>' : '';
+    const awards = (s.awards || []).map(a => {
+      const d = AWARDS[a.id];
+      return d ? `<div class="award"><span class="ic">${d.icon}</span><b>${d.title}</b><span class="who">${a.pids.map(id => esc((s.players.find(p => p.id === id) || { name: '?' }).name)).join(' & ')}</span><small>${d.note(a.n)}</small></div>` : '';
+    }).join('');
+    return `<div class="clue over">${confetti}<div class="dd">GAME OVER</div>` +
+      (win.length ? `<div class="champ">🏆 <b>${names(win)}</b> ${win.length > 1 ? 'tie for the win!' : 'wins!'}</div>` : '') +
+      `<div class="podium">` + order.map(({ p, r }) => `<div class="step r${Math.min(r, 3)}${win.includes(p) ? ' champion' : ''}"><div class="pn">${esc(p.name)}</div>${mates(p)}<div class="ps ${p.score < 0 ? 'neg' : ''}">${money(p.score)}</div><div class="block"><span>${place(r)}</span></div></div>`).join('') + '</div>' +
+      (awards ? `<div class="awards">${awards}</div>` : '') +
+      (sorted.length > 3 ? '<div class="results">' + sorted.slice(3).map((p, i) => `<div class="res"><span><span class="rank">${rank[i + 3]}</span> <b>${esc(p.name)}</b></span><b>${money(p.score)}</b></div>`).join('') + '</div>' : '') + '</div>';
+  };
+
   UI.stage = (s, opts) => {
     opts = opts || {};
     const host = s.role === 'host', cur = s.cur, f = s.final;
@@ -328,12 +361,7 @@
         }
         return h + '</div>';
       }
-      case 'over': {
-        const rank = [...s.players].sort((a, b) => b.score - a.score);
-        const top = rank.length ? rank[0].score : 0;
-        return `<div class="clue"><div class="dd">GAME OVER</div><div class="results">` + rank.map((p, i) =>
-          `<div class="res ${p.score === top ? 'ok' : ''}"><span><span class="rank">${i + 1}</span> <b>${esc(p.name)}</b> ${p.score === top && top > 0 ? '🏆' : ''}</span><b>${money(p.score)}</b></div>`).join('') + '</div></div>';
-      }
+      case 'over': return UI.ending(s);
     }
     return UI.mini && UI.mini[s.phase] ? UI.mini[s.phase].stage(s) : '';
   };

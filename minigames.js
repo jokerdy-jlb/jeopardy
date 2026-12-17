@@ -9,7 +9,7 @@
   else root.createJeopardyMinigames = factory();
 })(this, function () {
 'use strict';
-return function createMinigames({ clamp, str, push, nextStage, addScore }) {
+return function createMinigames({ clamp, str, push, nextStage, addScore, asset }) {
   const int = (v, lo, hi, dflt) => (v !== null && v !== undefined && Number.isFinite(+v) && String(v).trim() !== '' ? clamp(Math.round(+v), lo, hi) : dflt);
   const stageOf = room => room.board.stages[room.stage];
   const connected = room => [...room.players.values()].filter(p => p.conn);
@@ -26,6 +26,7 @@ return function createMinigames({ clamp, str, push, nextStage, addScore }) {
     const m = s.match(/(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/(?:watch\?(?:[^#]*&)?v=|embed\/|shorts\/|live\/))([\w-]{11})/) || s.match(/^([\w-]{11})$/);
     return m ? m[1] : '';
   };
+  const songKey = (room, si, i) => [room.code, 'song', si, i].join('-');
   const freshSong = () => ({ state: 'ready', playing: false, playedMs: 0, since: 0, buzzer: null, tried: [], guesses: {}, awards: {}, applied: {}, correct: [], deadline: 0, total: 0, result: null });
 
   function halt(room) { // stop the music, remembering where it got to
@@ -50,9 +51,11 @@ return function createMinigames({ clamp, str, push, nextStage, addScore }) {
     name: 'Guess the Song',
     clean(s) {
       const songs = (Array.isArray(s.songs) ? s.songs : []).slice(0, 40).map(x => ({
-        video: videoId(x.url), url: str(x.url, 200), answer: str(x.answer, 200),
+        // each song is a YouTube video or an uploaded sound file
+        video: x.source === 'file' ? '' : videoId(x.url), file: x.source === 'file' ? asset(x.file, ['audio'], 14000000) : '',
+        source: x.source === 'file' ? 'file' : 'youtube', url: str(x.url, 200), answer: str(x.answer, 200),
         points: int(x.points, 0, 100000, 200), start: int(x.start, 0, 36000, 0),
-      })).filter(x => x.video);
+      })).filter(x => x.video || x.file);
       return songs.length ? { type: 'song', mode: s.mode === 'guess' ? 'guess' : 'buzz', playSecs: int(s.playSecs, 0, 600, 20), penalty: int(s.penalty, 0, 200, 100), songs } : null;
     },
     start(room) {
@@ -120,15 +123,23 @@ return function createMinigames({ clamp, str, push, nextStage, addScore }) {
         m.guesses[pid] = str(msg.text, 200);
       }
     },
+    files(room, stage, si, add) {
+      stage.songs.forEach((x, i) => x.file && add(songKey(room, si, i), x.file, 'song'));
+    },
+    assets(room) {
+      const item = stageOf(room).songs[room.mini.i];
+      return item.file ? [{ key: songKey(room, room.stage, room.mini.i) }] : [];
+    },
     view(room, v, role, pid) {
       const m = room.mini, stage = stageOf(room), item = stage.songs[m.i], host = role === 'host', open = host || m.state === 'answer';
-      // The video is only sent to devices that have to play it
+      // The song is only sent to devices that have to play it
       const hears = host || (role === 'player' && room.settings.songOnPlayers);
       v.song = {
         index: m.i, count: stage.songs.length, mode: stage.mode, points: item.points, penalty: lose(stage, item.points), state: m.state,
         playing: m.playing, playedMs: m.playedMs, since: m.since, start: item.start, playSecs: m.playSecs, deadline: m.deadline, total: m.total,
         buzzer: m.buzzer, tried: m.tried, result: m.result,
-        video: hears ? item.video : undefined,
+        video: hears && item.video ? item.video : undefined,
+        file: hears && item.file ? { key: songKey(room, room.stage, m.i) } : undefined,
         answer: open ? item.answer : undefined,
         answered: Object.keys(m.guesses),
         guesses: open ? m.guesses : pid && m.guesses[pid] != null ? { [pid]: m.guesses[pid] } : {},

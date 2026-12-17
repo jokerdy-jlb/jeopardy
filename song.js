@@ -1,5 +1,5 @@
-/* Plays the YouTube song for Guess the Song, kept in step with the game.
-   The video sits under a cover so nobody can read its title. */
+/* Plays the song for Guess the Song, kept in step with the game: a YouTube video
+   (under a cover, so nobody can read its title) or an uploaded sound file. */
 (function () {
   const UI = window.UI;
   let want = null, box = null, player = null, ready = false, loading = false, video = '', since = 0, check = null;
@@ -57,10 +57,39 @@
     check = setTimeout(() => { if (want && want.playing && player.getPlayerState() !== 1) box.classList.add('blocked'); }, 2500);
   }
 
+  /* An uploaded sound file: same clock, played by the browser itself */
+  let file = null, sound = null, tap = null, soundSince = 0;
+  const askTap = on => tap && tap.classList.toggle('hidden', !on);
+  function createSound() {
+    sound = new Audio();
+    sound.preload = 'auto';
+    sound.addEventListener('loadedmetadata', () => { soundSince = 0; applySound(); });
+    sound.addEventListener('error', () => { if (file) fail('This browser can’t play that sound file. An MP3 plays everywhere.'); });
+    tap = document.createElement('button');
+    tap.id = 'songtap'; tap.className = 'primary hidden'; tap.textContent = '▶ Tap to hear the song';
+    tap.onclick = () => { askTap(false); soundSince = 0; applySound(); };
+    document.body.appendChild(tap);
+  }
+  function applySound() {
+    if (!file || !file.playing) { soundSince = 0; if (sound) sound.pause(); return askTap(false); }
+    const src = UI.images[file.file.key];
+    if (!src) return; // still arriving
+    if (!sound) createSound();
+    if (sound.src !== src) { sound.src = src; soundSince = 0; }
+    const at = file.start + (file.playedMs + UI.now() - file.since) / 1000;
+    if (sound.duration && at >= sound.duration) return;
+    if (soundSince !== file.since || Math.abs(sound.currentTime - at) > 2) { soundSince = file.since; sound.currentTime = at; }
+    else if (!sound.paused) return;
+    // Phones often refuse to start sound by themselves: ask for a tap
+    sound.play().then(() => askTap(false), e => { if (e.name === 'NotAllowedError') askTap(true); });
+  }
+
   api.update = s => {
-    const next = s && s.phase === 'song' && s.song && s.song.video ? s.song : null;
-    if (next && (!want || want.video !== next.video)) api.error = '';
-    want = next;
+    const song = s && s.phase === 'song' ? s.song : null;
+    const video = song && song.video ? song : null, upload = song && song.file ? song : null;
+    if ((video && (!want || want.video !== video.video)) || (upload && (!file || file.file.key !== upload.file.key))) api.error = '';
+    want = video; file = upload;
     apply();
+    applySound();
   };
 })();
