@@ -9,7 +9,7 @@
   else root.createJeopardyMinigames = factory();
 })(this, function () {
 'use strict';
-return function createMinigames({ clamp, str, push, nextStage, addScore, asset }) {
+return function createMinigames({ clamp, str, push, nextStage, addScore, asset, step }) {
   const int = (v, lo, hi, dflt) => (v !== null && v !== undefined && Number.isFinite(+v) && String(v).trim() !== '' ? clamp(Math.round(+v), lo, hi) : dflt);
   const stageOf = room => room.board.stages[room.stage];
   const connected = room => [...room.players.values()].filter(p => p.conn);
@@ -17,7 +17,7 @@ return function createMinigames({ clamp, str, push, nextStage, addScore, asset }
   // Run fn after ms, if the game is still on the same stage
   function after(room, ms, fn) {
     clearTimeout(room.timer);
-    room.timer = setTimeout(() => { fn(); push(room); }, ms);
+    room.timer = setTimeout(() => { const done = step ? step(room) : null; fn(); if (done) done(); push(room); }, ms); // the host can undo what a clock did
   }
 
   /* ---------------- Guess the Song ---------------- */
@@ -662,6 +662,305 @@ return function createMinigames({ clamp, str, push, nextStage, addScore, asset }
     restore(room) { const m = room.mini; if (m.state === 'order' && m.deadline) after(room, Math.max(0, m.deadline - Date.now()), () => lockOrders(room)); },
   };
 
-  return { song, money, blank, wheel, bluff, timeline };
+  /* ---------------- Survey Showdown (a family-feud style board) ----------------
+     Two sides face off, the winner plays the survey board, three strikes hand the round to a steal.
+     Every answer is spoken; the host taps the survey answer it matches. */
+  const sides = room => [...room.players.keys()];
+  const freshRound = (room, i) => {
+    const ids = sides(room), n = ids.length, stage = stageOf(room);
+    const pair = n === 2 ? ids.slice() : n > 2 ? [ids[(2 * i) % n], ids[(2 * i + 1) % n]] : [];
+    return {
+      state: n >= 3 ? 'pick' : n === 2 ? 'faceoff' : 'play', pair, buzzer: null, turn: null, faceAns: {},
+      flip: stage.questions[i].answers.map(() => 0), bank: 0, strikes: 0, control: n === 1 ? ids[0] : null, stealer: null, winner: null, award: 0,
+    };
+  };
+  const rival = (m, id) => m.pair.find(x => x !== id) || null;
+  function flipAnswer(room, idx) { // a survey answer was found: it goes on the board and into the bank
+    const m = room.mini, q = stageOf(room).questions[m.i];
+    if (idx < 0 || idx >= q.answers.length || m.flip[idx]) return false;
+    m.flip[idx] = 1; m.bank += q.answers[idx].points;
+    return true;
+  }
+  function endRound(room, winner) {
+    const m = room.mini, stage = stageOf(room), q = stage.questions[m.i];
+    m.state = 'done'; m.winner = winner; m.award = winner ? m.bank * q.mult * stage.scale : 0;
+    if (winner) addScore(room, room.players.get(winner), m.award);
+  }
+  function takeControl(room, id) {
+    const m = room.mini;
+    m.control = id; m.turn = null;
+    if (m.flip.every(Boolean)) return endRound(room, id);
+    m.state = stageOf(room).passOrPlay ? 'choice' : 'play';
+  }
+  function faceOffAnswer(room, idx) {
+    const m = room.mini, who = m.turn;
+    if (!who) return;
+    const got = flipAnswer(room, idx) ? idx : -1, rank = x => (x >= 0 ? x : Infinity);
+    m.faceAns[who] = got;
+    if (Object.keys(m.faceAns).length === 1) {
+      if (got === 0) return takeControl(room, who); // the top answer wins it outright
+      m.turn = rival(m, who);
+      return;
+    }
+    const mine = rank(got), theirs = rank(m.faceAns[rival(m, who)]);
+    if (mine < theirs) takeControl(room, who);
+    else if (theirs < mine) takeControl(room, rival(m, who));
+    else { m.state = 'tie'; m.turn = null; }
+  }
+  const feud = {
+    name: 'Survey Showdown',
+    label: s => s.name || 'Survey Showdown',
+    clean(s) {
+      const questions = (Array.isArray(s.questions) ? s.questions : []).slice(0, 20).map(q => ({
+        q: str(q.q, 300).trim(), mult: int(q.mult, 1, 5, 1),
+        // ranked by points, so the biggest answer is number one
+        answers: (Array.isArray(q.answers) ? q.answers : []).slice(0, 8).map((a, i) => ({ text: str(a.text, 80).trim(), points: int(a.points, 0, 1000, 0), i }))
+          .filter(a => a.text).sort((a, b) => b.points - a.points || a.i - b.i).map(({ text, points }) => ({ text, points })),
+      })).filter(q => q.q && q.answers.length);
+      return questions.length ? { type: 'feud', name: str(s.name, 40).trim(), scale: int(s.scale, 0, 100000, 1), strikes: int(s.strikes, 1, 6, 3), passOrPlay: s.passOrPlay !== false, questions } : null;
+    },
+    start(room) {
+      room.phase = 'feud';
+      room.mini = { i: 0, ...freshRound(room, 0) };
+    },
+    host(room, msg) {
+      const m = room.mini, stage = stageOf(room), q = stage.questions[m.i], idx = int(msg.qi, -1, q.answers.length - 1, -1);
+      switch (msg.t) {
+        case 'feud:togglepair': {
+          if (m.state !== 'pick' || !room.players.has(msg.pid)) return;
+          m.pair = m.pair.includes(msg.pid) ? m.pair.filter(x => x !== msg.pid) : [...m.pair, msg.pid].slice(-2);
+          break;
+        }
+        case 'feud:go': if (m.state === 'pick' && m.pair.length === 2) m.state = 'faceoff'; break;
+        case 'feud:buzzfor': if (m.state === 'faceoff' && !m.buzzer && m.pair.includes(msg.pid)) { m.buzzer = msg.pid; m.turn = msg.pid; } break;
+        case 'feud:match':
+          if (m.state === 'faceoff') faceOffAnswer(room, idx);
+          else if (m.state === 'play') {
+            if (!flipAnswer(room, idx)) return;
+            if (m.flip.every(Boolean)) endRound(room, m.control);
+          } else if (m.state === 'steal') {
+            if (idx >= 0 && flipAnswer(room, idx)) endRound(room, m.stealer); else endRound(room, m.control);
+          }
+          break;
+        case 'feud:strike':
+          if (m.state === 'faceoff') faceOffAnswer(room, -1);
+          else if (m.state === 'play') {
+            m.strikes++;
+            if (m.strikes >= stage.strikes) {
+              const rival1 = rival(m, m.control);
+              if (rival1) { m.state = 'steal'; m.stealer = rival1; } else endRound(room, null);
+            }
+          } else if (m.state === 'steal') endRound(room, m.control);
+          break;
+        case 'feud:control': if (m.state === 'tie' && m.pair.includes(msg.pid)) takeControl(room, msg.pid); break;
+        case 'feud:play': if (m.state === 'choice') m.state = 'play'; break;
+        case 'feud:pass': if (m.state === 'choice') { m.control = rival(m, m.control) || m.control; m.state = 'play'; } break;
+        case 'feud:reveal': if (m.state === 'done') m.flip = m.flip.map(f => f || 2); break;
+        case 'feud:next':
+          if (m.state !== 'done') return;
+          if (m.i + 1 < stage.questions.length) Object.assign(m, freshRound(room, m.i + 1), { i: m.i + 1 });
+          else nextStage(room);
+          break;
+      }
+    },
+    player(room, pid, msg) {
+      const m = room.mini;
+      if (msg.t === 'buzz' && m.state === 'faceoff' && !m.buzzer && m.pair.includes(pid)) { m.buzzer = pid; m.turn = pid; }
+    },
+    kicked(room, pid) {
+      const m = room.mini;
+      if (m.pair.includes(pid) || m.control === pid || m.stealer === pid || m.winner === pid) Object.assign(m, freshRound(room, m.i));
+    },
+    view(room, v, role) {
+      const m = room.mini, stage = stageOf(room), q = stage.questions[m.i], host = role === 'host';
+      v.feud = {
+        index: m.i, count: stage.questions.length, name: stage.name, mult: q.mult, scale: stage.scale, maxStrikes: stage.strikes, passOrPlay: stage.passOrPlay,
+        state: m.state, pair: m.pair, buzzer: m.buzzer, turn: m.turn, control: m.control, stealer: m.stealer, strikes: m.strikes, bank: m.bank,
+        winner: m.winner, award: m.award, faceAns: m.faceAns, q: m.state === 'pick' && !host ? '' : q.q,
+        board: q.answers.map((a, i) => ({ flip: m.flip[i], text: host || m.flip[i] ? a.text : null, points: host || m.flip[i] ? a.points : null })),
+      };
+    },
+  };
+
+  /* ---------------- Money Ladder (a climb-the-prizes quiz board) ----------------
+     One player sits in the hot seat and climbs a ladder of multiple choice questions.
+     Lifelines: 50:50, ask the audience (the other players vote), phone a friend (one of them). */
+  const LIFE_MS = { audience: 20000, friend: 30000 };
+  const audienceOf = room => connected(room).filter(p => p.id !== room.mini.contestant);
+  const climbed = (stage, upTo) => (upTo > 0 ? stage.questions[upTo - 1].prize : 0);         // walking away
+  const safety = (stage, upTo) => { for (let j = upTo - 1; j >= 0; j--) if (stage.questions[j].safe) return stage.questions[j].prize; return 0; }; // a wrong answer
+  function ladderClock(room) {
+    const m = room.mini, secs = stageOf(room).seconds;
+    clearTimeout(room.timer);
+    m.total = secs * 1000; m.deadline = secs ? Date.now() + m.total : 0;
+    if (secs) after(room, m.total, () => timeUp(room));
+  }
+  function ask(room) { // the next question
+    const m = room.mini;
+    Object.assign(m, { state: 'question', selected: -1, hidden: [], result: null, poll: null, advice: null });
+    ladderClock(room);
+  }
+  function judge(room, timedOut) {
+    const m = room.mini, q = stageOf(room).questions[m.i];
+    clearTimeout(room.timer); m.deadline = 0;
+    m.result = timedOut ? 'timeout' : m.selected === q.correct ? 'right' : 'wrong';
+    m.state = 'revealed';
+  }
+  function timeUp(room) {
+    const m = room.mini;
+    if (m.state === 'question') judge(room, m.selected < 0);
+  }
+  function finish(room, amount, how) {
+    const m = room.mini;
+    clearTimeout(room.timer); m.deadline = 0;
+    m.state = 'over'; m.prize = amount; m.how = how;
+    addScore(room, room.players.get(m.contestant), amount);
+  }
+  function simulatedPoll(room) { // nobody to ask: a believable crowd that is right more often on easy questions
+    const m = room.mini, stage = stageOf(room), q = stage.questions[m.i], ease = 1 - m.i / Math.max(1, stage.questions.length);
+    const w = [0, 1, 2, 3].map(i => (m.hidden.includes(i) ? 0 : i === q.correct ? 35 + 50 * ease + Math.random() * 10 : 5 + Math.random() * 25));
+    const sum = w.reduce((a, b) => a + b, 0), pct = w.map(x => Math.round((100 * x) / sum));
+    pct[q.correct] += 100 - pct.reduce((a, b) => a + b, 0);
+    return pct;
+  }
+  function closePoll(room) {
+    const m = room.mini, votes = Object.values(m.audience.votes), counts = [0, 0, 0, 0];
+    votes.forEach(v => counts[v]++);
+    m.poll = votes.length ? { pct: counts.map(c => Math.round((100 * c) / votes.length)), votes: votes.length, simulated: false } : { pct: simulatedPoll(room), votes: 0, simulated: true };
+    m.audience = null; m.used.audience = true;
+    ask2(room);
+  }
+  function closeCall(room) {
+    const m = room.mini;
+    m.advice = { pid: m.friend.pid, pick: m.friend.pick };
+    m.friend = null; m.used.friend = true;
+    ask2(room);
+  }
+  function ask2(room) { room.mini.state = 'question'; ladderClock(room); } // back to the question after a lifeline
+  function useLifeline(room, kind) {
+    const m = room.mini, stage = stageOf(room), q = stage.questions[m.i];
+    if (m.state !== 'question' || !stage.lifelines[kind] || m.used[kind]) return;
+    if (kind === 'fifty') {
+      const wrong = [0, 1, 2, 3].filter(x => x !== q.correct && !m.hidden.includes(x));
+      m.hidden = [...m.hidden, ...shuffle(wrong).slice(0, 2)];
+      if (m.hidden.includes(m.selected)) m.selected = -1;
+      m.used.fifty = true;
+    } else if (kind === 'audience') {
+      clearTimeout(room.timer); m.deadline = 0;
+      if (!audienceOf(room).length) { m.audience = { votes: {} }; return closePoll(room); }
+      m.state = 'audience'; m.audience = { votes: {}, deadline: Date.now() + LIFE_MS.audience, total: LIFE_MS.audience };
+      after(room, LIFE_MS.audience, () => closePoll(room));
+    } else if (kind === 'friend') {
+      if (!audienceOf(room).length) return;
+      clearTimeout(room.timer); m.deadline = 0;
+      m.state = 'friend_pick';
+    }
+  }
+  function callFriend(room, pid) {
+    const m = room.mini;
+    if (m.state !== 'friend_pick' || pid === m.contestant || !room.players.has(pid)) return;
+    m.state = 'friend'; m.friend = { pid, pick: -1, deadline: Date.now() + LIFE_MS.friend, total: LIFE_MS.friend };
+    after(room, LIFE_MS.friend, () => closeCall(room));
+  }
+  const ladder = {
+    name: 'Money Ladder',
+    label: s => s.name || 'Money Ladder',
+    clean(s) {
+      const questions = (Array.isArray(s.questions) ? s.questions : []).slice(0, 30).map(q => ({
+        q: str(q.q, 300).trim(), options: [0, 1, 2, 3].map(i => str((q.options || [])[i], 100).trim()),
+        correct: int(q.correct, 0, 3, 0), prize: int(q.prize, 0, 1e9, 0), safe: !!q.safe,
+      })).filter(q => q.q && q.options.every(Boolean));
+      const life = s.lifelines || {};
+      return questions.length ? {
+        type: 'ladder', name: str(s.name, 40).trim(), seconds: int(s.seconds, 0, 300, 0), walk: s.walk !== false,
+        lifelines: { fifty: life.fifty !== false, audience: life.audience !== false, friend: life.friend !== false }, questions,
+      } : null;
+    },
+    start(room) {
+      room.phase = 'ladder';
+      room.mini = { state: 'pick', contestant: null, i: 0, selected: -1, hidden: [], used: {}, result: null, poll: null, advice: null, audience: null, friend: null, prize: 0, how: '', deadline: 0, total: 0 };
+      if (room.players.size === 1) { room.mini.contestant = [...room.players.keys()][0]; ask(room); }
+    },
+    host(room, msg) {
+      const m = room.mini, stage = stageOf(room);
+      switch (msg.t) {
+        case 'ladder:start': if (m.state === 'pick' && room.players.has(msg.pid)) { m.contestant = msg.pid; ask(room); } break;
+        case 'ladder:next':
+          if (m.state !== 'revealed') return;
+          if (m.result !== 'right') finish(room, safety(stage, m.i), 'lost');
+          else if (m.i + 1 >= stage.questions.length) finish(room, stage.questions[m.i].prize, 'won');
+          else { m.i++; ask(room); }
+          break;
+        case 'ladder:reveal': if (m.state === 'locked') judge(room); break;
+        case 'ladder:close': if (m.state === 'audience') closePoll(room); else if (m.state === 'friend') closeCall(room); break;
+        case 'ladder:friendpick': callFriend(room, msg.pid); break;
+        case 'ladder:done': if (m.state === 'over') nextStage(room); break;
+        case 'ladder:fifty': case 'ladder:audience': case 'ladder:friend': useLifeline(room, msg.t.slice(7)); break; // the host can use one for them
+        default: ladder.act(room, msg);
+      }
+    },
+    // what the player in the hot seat (or the host for them) can do
+    act(room, msg) {
+      const m = room.mini, stage = stageOf(room);
+      switch (msg.t) {
+        case 'ladder:select': {
+          const qi = int(msg.qi, 0, 3, -1);
+          if (m.state === 'question' && qi >= 0 && !m.hidden.includes(qi)) m.selected = qi;
+          break;
+        }
+        case 'ladder:lock': if (m.state === 'question' && m.selected >= 0) { clearTimeout(room.timer); m.deadline = 0; m.state = 'locked'; } break;
+        case 'ladder:walk': if (m.state === 'question' && stage.walk) finish(room, climbed(stage, m.i), 'walked'); break;
+        case 'ladder:life': useLifeline(room, msg.kind); break;
+      }
+    },
+    player(room, pid, msg) {
+      const m = room.mini;
+      if (pid === m.contestant) {
+        if (msg.t === 'ladder:friendpick') callFriend(room, msg.pid);
+        else ladder.act(room, msg);
+      }
+      if (msg.t === 'ladder:vote') {
+        const qi = int(msg.qi, 0, 3, -1);
+        if (qi < 0 || m.hidden.includes(qi)) return;
+        if (m.state === 'audience' && pid !== m.contestant) {
+          m.audience.votes[pid] = qi;
+          if (audienceOf(room).every(p => m.audience.votes[p.id] !== undefined)) closePoll(room);
+        } else if (m.state === 'friend' && m.friend.pid === pid) { m.friend.pick = qi; closeCall(room); }
+      }
+    },
+    kicked(room, pid) {
+      const m = room.mini, stage = stageOf(room);
+      if (pid === m.contestant && m.state !== 'over' && m.state !== 'pick') finish(room, climbed(stage, m.i), 'left');
+      else if (pid === m.contestant && m.state === 'pick') m.contestant = null;
+      else if (m.state === 'friend' && m.friend && m.friend.pid === pid) closeCall(room);
+      else if (m.state === 'audience' && m.audience) { delete m.audience.votes[pid]; if (audienceOf(room).every(p => m.audience.votes[p.id] !== undefined)) closePoll(room); }
+    },
+    restore(room) {
+      const m = room.mini, left = d => Math.max(0, d - Date.now());
+      if (m.state === 'question' && m.deadline) after(room, left(m.deadline), () => timeUp(room));
+      else if (m.state === 'audience' && m.audience) after(room, left(m.audience.deadline), () => closePoll(room));
+      else if (m.state === 'friend' && m.friend) after(room, left(m.friend.deadline), () => closeCall(room));
+    },
+    view(room, v, role, pid) {
+      const m = room.mini, stage = stageOf(room), q = stage.questions[m.i], host = role === 'host';
+      const showQ = m.state !== 'pick' && m.state !== 'over';
+      const others = audienceOf(room);
+      v.ladder = {
+        state: m.state, contestant: m.contestant, index: m.i, count: stage.questions.length, name: stage.name, walk: stage.walk, seconds: stage.seconds,
+        lifelines: stage.lifelines, used: m.used, prize: q.prize, safe: q.safe,
+        steps: stage.questions.map(x => ({ prize: x.prize, safe: x.safe })),
+        walkPrize: climbed(stage, m.i), fallPrize: safety(stage, m.i),
+        q: showQ ? q.q : '', options: showQ ? q.options : [], hidden: m.hidden, selected: m.selected, result: m.result,
+        correct: host || m.state === 'revealed' ? q.correct : undefined,
+        poll: m.poll, advice: m.advice, deadline: m.deadline, total: m.total,
+        audience: m.audience ? { deadline: m.audience.deadline, total: m.audience.total, voted: Object.keys(m.audience.votes).length, of: others.length } : null,
+        friend: m.friend ? { pid: m.friend.pid, deadline: m.friend.deadline, total: m.friend.total } : null,
+        myVote: pid && m.audience ? (m.audience.votes[pid] ?? null) : null,
+        canCall: others.length > 0, how: m.how, won: m.prize,
+      };
+    },
+  };
+
+  return { song, money, blank, wheel, bluff, timeline, feud, ladder };
 };
 });

@@ -1,12 +1,12 @@
-# Jeopardy Maker
+# Showrun
 
-Build your own Jeopardy-style game show and play it with friends. You host from your browser, and everyone else buzzes in from their own phone or computer. No install and no account.
+Build your own game show and play it with friends: quiz boards, survey showdowns and a money ladder, plus a pile of minigames. You host from your browser, and everyone else buzzes in from their own phone or computer. No install and no account.
 
-**[Make or host a game](https://jokerdy-jlb.github.io/jeopardy/host.html)** · **[Join a game](https://jokerdy-jlb.github.io/jeopardy/)**
+**[Make or host a game](https://jokerdy-jlb.github.io/showrun/host.html)** · **[Join a game](https://jokerdy-jlb.github.io/showrun/)**
 
 ## How to play
 
-1. Open the [host page](https://jokerdy-jlb.github.io/jeopardy/host.html) and build a board, or start from the sample.
+1. Open the [host page](https://jokerdy-jlb.github.io/showrun/host.html) and build your game, or start from the sample.
 2. Click **Host this game**, then send your friends the invite link or the game code.
 3. Friends open the link, type a name and join.
 4. Optional: click **Open TV display** for a big-screen view with no answers on it.
@@ -19,6 +19,7 @@ Want to try it alone first? **Test game** fills the room with placeholder player
 
 **Build the game your way**
 - As many boards and minigames as you like, in any order
+- Three kinds of board: a quiz board, a survey showdown and a money ladder (below)
 - Your own board sizes, clue values and Daily Doubles
 - Pictures, sound and video in clues
 - Present the categories one at a time before showing a board
@@ -34,6 +35,16 @@ Want to try it alone first? **Test game** fills the room with placeholder player
 - Theme color, font and background picture
 - Your own buzzer, right, wrong and game-over sounds
 - A podium, confetti and awards at the end of the game
+
+## Boards
+
+Pick a board type from **Board after this** in the editor.
+
+| Board | How it works |
+| --- | --- |
+| Quiz board | Categories and clues worth money, with Daily Doubles. Buzz in, answer, pick the next clue |
+| Survey Showdown | Two sides face off, the winner plays the survey board, and three strikes hand the round to a steal. Rounds can count double or triple |
+| Money Ladder | One player in the hot seat climbs a ladder of multiple choice questions with safe spots. Lifelines: 50:50, ask the audience (the other players vote on their phones) and phone a friend |
 
 ## Minigames
 
@@ -63,4 +74,4 @@ The whole game is a static website. The host's browser runs it, and players conn
 
 ---
 
-A fan-made project, not affiliated with or endorsed by *Jeopardy!* or its owners.
+A fan-made project. The board types are inspired by classic game shows, and it is not affiliated with or endorsed by the owners of *Jeopardy!*, *Family Feud* or *Who Wants to Be a Millionaire?*.

@@ -374,6 +374,127 @@
     },
   };
 
+  /* ---------------- Survey Showdown (a board of its own) ---------------- */
+  const blankSurvey = () => ({ q: '', mult: 1, answers: [blankAnswer(), blankAnswer(), blankAnswer(), blankAnswer(), blankAnswer()] });
+  const surveyNote = q => (isBlank(q) ? '<span class="muted">Empty: will be skipped</span>' : used(q).length ? `<span class="muted">${used(q).length} answer${used(q).length === 1 ? '' : 's'} · ranked by points, biggest first</span>` : '<span style="color:var(--bad)">Add at least one answer</span>');
+  const feud = {
+    name: 'Survey Showdown', board: true, hint: 'Family Feud-style: face-off, play the board, steal',
+    label: s => s.name.trim() || 'Survey Showdown',
+    blank: () => ({ type: 'feud', name: '', scale: 1, strikes: 3, passOrPlay: true, questions: [blankSurvey()] }),
+    sample: () => ({
+      type: 'feud', name: 'Survey Showdown', scale: 1, strikes: 3, passOrPlay: true, questions: [
+        { q: 'Name something you take to the beach', mult: 1, answers: [['Towel', 38], ['Sunscreen', 27], ['Sunglasses', 15], ['Umbrella', 10], ['Cooler', 6]].map(([text, points]) => ({ text, points })) },
+        { q: 'Name a popular pizza topping', mult: 2, answers: [['Pepperoni', 45], ['Cheese', 22], ['Mushrooms', 14], ['Sausage', 9], ['Pineapple', 6]].map(([text, points]) => ({ text, points })) },
+      ],
+    }),
+    fix: s => ({
+      type: 'feud', name: str(s.name), scale: num(s.scale, 1), strikes: num(s.strikes, 3), passOrPlay: s.passOrPlay !== false,
+      questions: (s.questions && s.questions.length ? s.questions : [blankSurvey()]).map(q => ({ q: str(q.q), mult: num(q.mult, 1), answers: (q.answers || []).map(a => ({ text: str(a.text), points: num(a.points, 0) })) })),
+    }),
+    render: s => `<div class="grid2">
+        ${field('Round name (optional)', text('data-f="name" placeholder="Survey Showdown"', s.name, 40), 2)}
+        ${field('Each survey point is worth ($)', number('data-f="scale"', s.scale, 0, 100000))}
+        ${field('Strikes before a steal', number('data-f="strikes"', s.strikes, 1, 6))}
+        ${field('After the face-off', select('data-f="passOrPlay"', s.passOrPlay ? 'yes' : 'no', [['yes', 'The winner chooses to play or pass'], ['no', 'The winner always plays']]), 2)}
+      </div>
+      <p class="muted">Two sides (players or teams) face off. The faster, better answer takes the board, and three strikes hand it to a steal. You tap the survey answer each spoken answer matches. With three or more sides, you pick who faces off each time.</p>
+      ${s.questions.map((q, i) => `<div class="item">
+        <div class="row" style="flex-wrap:nowrap">${text(`class="grow" data-f="q" data-i="${i}" placeholder="Question ${i + 1}: Name something…"`, q.q, 300)}
+          ${select(`data-f="mult" data-i="${i}" aria-label="Round multiplier" style="width:8em;flex:none"`, String(q.mult), [['1', 'Single'], ['2', 'Double'], ['3', 'Triple']])}${s.questions.length > 1 ? x('delQ', `data-i="${i}"`, 'Remove question') : ''}</div>
+        ${q.answers.map((a, j) => `<div class="row ans-row"><span class="muted">${j + 1}.</span>${text(`class="grow" data-f="text" data-i="${i}" data-j="${j}" placeholder="Survey answer"`, a.text, 80)}${number(`data-f="points" data-i="${i}" data-j="${j}" aria-label="Points"`, a.points, 0, 1000)}${x('delA', `data-i="${i}" data-j="${j}"`, 'Remove answer')}</div>`).join('')}
+        <div class="row" style="margin-top:6px"><button type="button" class="ghost small" data-act="addA" data-i="${i}" ${q.answers.length >= 8 ? 'disabled' : ''}>＋ Answer</button><b id="sv-${i}">${surveyNote(q)}</b></div>
+      </div>`).join('')}
+      <button type="button" class="ghost small" data-act="addQ" ${s.questions.length >= 20 ? 'disabled' : ''}>＋ Add question</button>`,
+    input(s, el) {
+      const f = el.dataset.f, i = el.dataset.i, j = el.dataset.j;
+      if (i === undefined) { s[f] = f === 'name' ? el.value : f === 'passOrPlay' ? el.value === 'yes' : num(el.value, 0); return; }
+      const q = s.questions[i];
+      if (j === undefined) q[f] = f === 'mult' ? num(el.value, 1) : el.value;
+      else q.answers[j][f] = f === 'points' ? Math.max(0, Math.round(num(el.value, 0))) : el.value;
+      document.getElementById('sv-' + i).innerHTML = surveyNote(q);
+    },
+    click(s, el) {
+      const { act, i, j } = el.dataset;
+      if (act === 'addQ') s.questions.push(blankSurvey());
+      if (act === 'delQ') s.questions.splice(+i, 1);
+      if (act === 'addA') s.questions[i].answers.push(blankAnswer());
+      if (act === 'delA') s.questions[i].answers.splice(+j, 1);
+    },
+    problems(s, where) {
+      const block = [];
+      s.questions.forEach((q, i) => { if (!isBlank(q) && (!q.q.trim() || !used(q).length)) block.push(where + ', question ' + (i + 1) + ' needs both a question and at least one answer.'); });
+      return { block, warn: s.questions.every(isBlank) ? [where + ' has no questions, so it will be skipped.'] : [] };
+    },
+  };
+
+  /* ---------------- Money Ladder (a board of its own) ---------------- */
+  const CLASSIC = [100, 200, 300, 500, 1000, 2000, 4000, 8000, 16000, 32000, 64000, 125000, 250000, 500000, 1000000], SAFE_AT = [4, 9];
+  const prizeAt = n => CLASSIC[n] || CLASSIC[CLASSIC.length - 1] * Math.pow(2, n - CLASSIC.length + 1);
+  const blankStep = n => ({ q: '', options: ['', '', '', ''], correct: 0, prize: prizeAt(n), safe: SAFE_AT.includes(n) });
+  const stepDone = q => q.q.trim() && q.options.every(o => o.trim());
+  const stepBlank = q => !q.q.trim() && q.options.every(o => !o.trim());
+  const ladder = {
+    name: 'Money Ladder', board: true, hint: 'Millionaire-style: climb the prizes, with lifelines',
+    label: s => s.name.trim() || 'Money Ladder',
+    blank: () => ({ type: 'ladder', name: '', seconds: 0, walk: true, lifelines: { fifty: true, audience: true, friend: true }, questions: Array.from({ length: 5 }, (_, n) => blankStep(n)) }),
+    sample: () => ({
+      type: 'ladder', name: 'Money Ladder', seconds: 0, walk: true, lifelines: { fifty: true, audience: true, friend: true }, questions: [
+        ['Which planet is known as the Red Planet?', ['Venus', 'Mars', 'Jupiter', 'Saturn'], 1], ['How many continents are there?', ['Five', 'Six', 'Seven', 'Eight'], 2],
+        ['What is H2O more commonly called?', ['Salt', 'Water', 'Oxygen', 'Helium'], 1], ['Which country is pizza from?', ['France', 'Spain', 'Greece', 'Italy'], 3],
+        ['Who painted the Mona Lisa?', ['Van Gogh', 'Da Vinci', 'Picasso', 'Monet'], 1],
+      ].map(([q, options, correct], n) => ({ q, options, correct, prize: prizeAt(n), safe: SAFE_AT.includes(n) })),
+    }),
+    fix: s => ({
+      type: 'ladder', name: str(s.name), seconds: num(s.seconds, 0), walk: s.walk !== false,
+      lifelines: { fifty: !s.lifelines || s.lifelines.fifty !== false, audience: !s.lifelines || s.lifelines.audience !== false, friend: !s.lifelines || s.lifelines.friend !== false },
+      questions: (s.questions && s.questions.length ? s.questions : [blankStep(0)]).map((q, n) => ({
+        q: str(q.q), options: [0, 1, 2, 3].map(k => str((q.options || [])[k])), correct: Math.min(3, Math.max(0, num(q.correct, 0))), prize: num(q.prize, prizeAt(n)), safe: !!q.safe })),
+    }),
+    render: s => `<div class="grid2">
+        ${field('Round name (optional)', text('data-f="name" placeholder="Money Ladder"', s.name, 40))}
+        ${field('Seconds per question (0 = no limit)', number('data-f="seconds"', s.seconds, 0, 300))}
+      </div>
+      <div class="row" style="margin:.6em 0">
+        <label class="check"><input type="checkbox" data-f="life-fifty" ${s.lifelines.fifty ? 'checked' : ''}> 50:50</label>
+        <label class="check"><input type="checkbox" data-f="life-audience" ${s.lifelines.audience ? 'checked' : ''}> Ask the audience</label>
+        <label class="check"><input type="checkbox" data-f="life-friend" ${s.lifelines.friend ? 'checked' : ''}> Phone a friend</label>
+        <label class="check"><input type="checkbox" data-f="walk" ${s.walk ? 'checked' : ''}> Walking away allowed</label>
+      </div>
+      <p class="muted">One player sits in the hot seat and climbs the ladder. The audience vote and the phone-a-friend call use the other players. A wrong answer drops to the last safe spot (✔), and the winnings are added to their score.</p>
+      ${s.questions.map((q, i) => `<div class="item">
+        <div class="row" style="flex-wrap:nowrap"><span class="muted">${i + 1}.</span>${text(`class="grow" data-f="q" data-i="${i}" placeholder="Question ${i + 1}"`, q.q, 300)}${s.questions.length > 1 ? x('delStep', `data-i="${i}"`, 'Remove question') : ''}</div>
+        ${q.options.map((o, j) => `<div class="row ans-row"><label class="check" title="This is the right answer"><input type="radio" name="lc-${i}" data-f="correct" data-i="${i}" data-j="${j}" ${q.correct === j ? 'checked' : ''}> <b>${'ABCD'[j]}</b></label>${text(`class="grow" data-f="opt" data-i="${i}" data-j="${j}" placeholder="Answer ${'ABCD'[j]}"`, o, 100)}</div>`).join('')}
+        <div class="row" style="margin-top:6px"><label>Prize ($)</label>${number(`data-f="prize" data-i="${i}" style="width:9em"`, q.prize, 0, 1000000000)}<label class="check"><input type="checkbox" data-f="safe" data-i="${i}" ${q.safe ? 'checked' : ''}> Safe spot</label></div>
+      </div>`).join('')}
+      <div class="row"><button type="button" class="ghost small" data-act="addStep" ${s.questions.length >= 30 ? 'disabled' : ''}>＋ Add question</button>
+        <button type="button" class="ghost small" data-act="classic">Use the classic prizes (and safe spots)</button></div>`,
+    input(s, el) {
+      const f = el.dataset.f, i = el.dataset.i, j = el.dataset.j;
+      if (f.startsWith('life-')) { s.lifelines[f.slice(5)] = el.checked; return; }
+      if (f === 'walk') { s.walk = el.checked; return; }
+      if (i === undefined) { s[f] = f === 'name' ? el.value : num(el.value, 0); return; }
+      const q = s.questions[i];
+      if (f === 'correct') q.correct = +j;
+      else if (f === 'opt') q.options[j] = el.value;
+      else if (f === 'safe') q.safe = el.checked;
+      else if (f === 'prize') q.prize = Math.max(0, Math.round(num(el.value, 0)));
+      else q[f] = el.value;
+    },
+    click(s, el) {
+      const { act, i } = el.dataset;
+      if (act === 'addStep') s.questions.push(blankStep(s.questions.length));
+      if (act === 'delStep') s.questions.splice(+i, 1);
+      if (act === 'classic') s.questions.forEach((q, n) => { q.prize = prizeAt(n); q.safe = SAFE_AT.includes(n); });
+    },
+    problems(s, where) {
+      const ok = s.questions.filter(stepDone), half = s.questions.filter(q => !stepDone(q) && !stepBlank(q)).length, warn = [];
+      if (!ok.length) warn.push(where + ' has no complete questions (each needs a question and four answers), so it will be skipped.');
+      else if (half) warn.push(where + ': ' + half + ' question(s) missing a question or an answer will be skipped.');
+      if (ok.some((q, n) => n && q.prize < ok[n - 1].prize)) warn.push(where + ': the prizes don’t always go up.');
+      return { warn, block: [] };
+    },
+  };
+
   window.shrinkImage = shrink;
-  window.MiniEditors = { final, song, money, blank, wheel, bluff, timeline };
+  window.MiniEditors = { final, song, money, blank, wheel, bluff, timeline, feud, ladder };
 })();

@@ -1,4 +1,4 @@
-/* Sound and video attached to a Jeopardy clue, kept in step with the game.
+/* Sound and video attached to a clue, kept in step with the game.
    It lives in #clueMedia, outside the part of the page that gets redrawn. */
 (function () {
   const UI = window.UI;

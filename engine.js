@@ -22,7 +22,6 @@ function newCode() {
   return c;
 }
 
-const BOARD_NAMES = ['Jeopardy!', 'Double Jeopardy!', 'Triple Jeopardy!'];
 const FONTS = ['classic', 'clean', 'rounded', 'serif', 'typewriter', 'comic', 'custom'];
 const SOUNDS = ['buzz', 'correct', 'wrong', 'win'];
 
@@ -79,12 +78,12 @@ function cleanBoard(b) {
     if (s && MINIGAMES[s.type]) return MINIGAMES[s.type].clean(s);
     const n = boards++;
     return {
-      type: 'board', name: str(s && s.name, 40) || BOARD_NAMES[n] || 'Round ' + (n + 1), cats: cleanCats(s && s.cats, 'Board ' + (n + 1)),
+      type: 'board', name: str(s && s.name, 40) || 'Round ' + (n + 1), cats: cleanCats(s && s.cats, 'Board ' + (n + 1)),
       penalty: whole(s.penalty, 0, 200, 100), ddMin: whole(s.ddMin, 0, 100000, 5), ddFloor: whole(s.ddFloor, 0, 1000000, null), // null: top clue value
     };
   }).filter(Boolean);
   if (!stages.length) throw new Error('This game has nothing to play yet');
-  return { title: str(b.title, 60) || 'Jeopardy!', stages, rules: cleanRules(b.rules), look: cleanLook(b.look) };
+  return { title: str(b.title, 60) || 'My Game', stages, rules: cleanRules(b.rules), look: cleanLook(b.look) };
 }
 
 const DEFAULT_SETTINGS = { buzzSecs: 10, answerSecs: 8, autoOpen: false, hideClue: false, theme: '#1c2fc4', songOnPlayers: false, lastCallSecs: 5 };
@@ -401,7 +400,7 @@ function placeWager(room, amount, pid) {
 // Every kind of minigame. A new one goes here: start() sets room.phase,
 // and it calls nextStage() when it is over.
 const MINIGAMES = {
-  ...createMinigames({ clamp, str, push, nextStage, addScore, asset }),
+  ...createMinigames({ clamp, str, push, nextStage, addScore, asset, step: room => { const s = stepOf(room, 'timeout'); return () => keep(room, s); } }),
   final: {
     name: 'Final Jeopardy',
     clean: s => (str(s.q, 600).trim() ? { type: 'final', cat: str(s.cat, 40), q: str(s.q, 600), a: str(s.a, 300), floor: whole(s.floor, 0, 1000000, 0) } : null),
@@ -685,6 +684,14 @@ function botMove(room) {
       return next(1500, id, { t: 'bluff:pick', id: choice && choice.id });
     }
   }
+  if (room.phase === 'feud' && m.state === 'faceoff' && !m.buzzer) return next(2500, pickOne(m.pair.filter(id => bots.includes(id))), { t: 'buzz' });
+  if (room.phase === 'ladder') {
+    const q = stage.questions[m.i], open = [0, 1, 2, 3].filter(i => !m.hidden.includes(i));
+    const guess = () => (Math.random() < 0.6 && open.includes(q.correct) ? q.correct : pickOne(open));
+    if (m.state === 'question' && bots.includes(m.contestant)) return m.selected < 0 ? next(3000, m.contestant, { t: 'ladder:select', qi: guess() }) : next(2000, m.contestant, { t: 'ladder:lock' });
+    if (m.state === 'audience') return next(1500, bots.find(id => id !== m.contestant && m.audience.votes[id] === undefined), { t: 'ladder:vote', qi: guess() });
+    if (m.state === 'friend' && bots.includes(m.friend.pid)) return next(2000, m.friend.pid, { t: 'ladder:vote', qi: guess() });
+  }
   if (room.phase === 'timeline' && m.state === 'order') {
     const order = m.mix.map((x, i) => i).sort(() => Math.random() - 0.5);
     return next(2000, waiting(m.answers), { t: 'timeline:order', order });
@@ -711,7 +718,7 @@ function onMessage(conn, m) {
   if (!conn.room) {
     // Handshake messages
     if (m.t.startsWith('host:') && !conn.local) {
-      return conn.send({ t: 'err', m: 'Games can only be hosted on the computer running Jeopardy.', fatal: true });
+      return conn.send({ t: 'err', m: 'Games can only be hosted on the computer running Showrun.', fatal: true });
     }
     if (m.t === 'host:create') {
       let board;

@@ -417,5 +417,156 @@
     },
   };
 
-  UI.mini = { song, money: fastMoney, blank, wheel, bluff, timeline };
+  /* ---------------- Survey Showdown ---------------- */
+  const stateTile = (cls, text, sub) => `<div class="buzz ${cls}" style="pointer-events:none">${text}${sub ? `<small>${sub}</small>` : ''}</div>`;
+  const strikes = g => `<span class="strikes" aria-label="${g.strikes} of ${g.maxStrikes} strikes">${Array.from({ length: g.maxStrikes }, (_, i) => `<span class="x ${i < g.strikes ? 'on' : ''}">✗</span>`).join('')}</span>`;
+  const feud = {
+    stage(s) {
+      const g = s.feud, host = s.role === 'host', who = id => `<b>${esc(name(s, id))}</b>`;
+      let h = `<div class="clue feud"><div class="meta">${esc(g.name || 'Survey Showdown')} — ${g.index + 1} of ${g.count}${g.mult > 1 ? ` · <b>×${g.mult}</b>` : ''}</div>`;
+      h += g.q ? `<div class="q" style="font-size:clamp(1.2rem,3vw,2.2rem)">${esc(g.q)}</div>` : '<div class="dd">🗣️</div>';
+      h += '<div class="fboard">' + g.board.map((a, i) => `<div class="fslot ${a.flip === 1 ? 'on' : a.flip === 2 ? 'lost' : host && a.text !== null ? 'peek' : ''}"><span class="n">${i + 1}</span>` +
+        (a.text !== null ? `<span class="t">${esc(a.text)}</span><b>${a.points}</b>` : '<span class="t"></span>') + '</div>').join('') + '</div>';
+      h += `<div class="fbar"><span class="bank">BANK <b>${g.bank}</b>${g.mult > 1 ? ` × ${g.mult}` : ''}</span>${strikes(g)}</div>`;
+      const line = {
+        pick: 'The host is choosing who faces off…',
+        faceoff: g.pair.length === 2 ? (g.turn ? `${who(g.turn)} answers!` : `${who(g.pair[0])} vs ${who(g.pair[1])}: first to buzz answers!`) : '',
+        tie: 'A tie! The host picks who takes control.',
+        choice: g.control ? `${who(g.control)} won the face-off: play or pass?` : '',
+        play: g.control ? `${who(g.control)} is playing!` : '',
+        steal: g.stealer ? `${who(g.stealer)} can steal the bank!` : '',
+        done: g.winner ? `${who(g.winner)} wins the round: <b style="color:var(--gold)">+${money(g.award)}</b>` : 'Nobody takes the bank.',
+      }[g.state];
+      return h + `<div class="status ${g.state === 'done' ? 'open' : 'gold'}">${line}</div></div>`;
+    },
+    player(s, me) {
+      const g = s.feud;
+      let h = `<div class="stage">${feud.stage(s)}</div>`;
+      if (g.state === 'faceoff' && g.pair.includes(me.id)) {
+        if (g.turn === me.id) h += stateTile('me', 'YOU’RE UP!', 'Say your answer out loud');
+        else if (!g.buzzer) h += '<button class="buzz go" data-buzz>BUZZ!</button>';
+        else h += stateTile('them', 'WAIT…', esc(name(s, g.buzzer)) + ' buzzed in first');
+      } else if (g.state === 'play' && g.control === me.id) h += stateTile('me', 'YOUR BOARD!', 'Say the survey answers out loud');
+      else if (g.state === 'steal' && g.stealer === me.id) h += stateTile('me', 'STEAL IT!', 'You get one guess');
+      return h;
+    },
+    controls(s, h) {
+      const g = s.feud, nm = id => esc(name(s, id)), last = g.index + 1 >= g.count;
+      const found = miss => '<div class="fmatch">' + g.board.map((a, i) => (a.flip ? '' : btn('ghost', 'feud:match', `${i + 1}. ${esc(a.text)} <small>${a.points}</small>`, `data-qi="${i}"`))).join('') + btn('bad', 'feud:strike', miss) + '</div>';
+      if (g.state === 'pick') return '<b style="width:100%;text-align:center">Who faces off?</b>' + s.players.map(p => btn(g.pair.includes(p.id) ? 'primary' : 'ghost', 'feud:togglepair', esc(p.name), `data-pid="${p.id}"`)).join('') +
+        btn('primary', 'feud:go', 'Start the face-off ▶', g.pair.length === 2 ? '' : 'disabled');
+      if (g.state === 'faceoff') return g.turn ? `<b style="width:100%;text-align:center">${nm(g.turn)} says… tap what it matches</b>` + found('✗ Not on the board')
+        : '<span class="muted">Waiting for a buzz…</span>' + g.pair.map(id => btn('ghost', 'feud:buzzfor', 'Buzz for ' + nm(id), `data-pid="${id}"`)).join('');
+      if (g.state === 'tie') return '<b style="width:100%;text-align:center">Who takes control?</b>' + g.pair.map(id => btn('primary', 'feud:control', nm(id), `data-pid="${id}"`)).join('');
+      if (g.state === 'choice') return btn('primary', 'feud:play', `${nm(g.control)} plays`) + btn('ghost', 'feud:pass', `Pass to ${nm(g.pair.find(x => x !== g.control))}`);
+      if (g.state === 'play') return `<b style="width:100%;text-align:center">${nm(g.control)} says… tap what it matches</b>` + found('✗ Strike');
+      if (g.state === 'steal') return `<b style="width:100%;text-align:center">${nm(g.stealer)} steals: what is their one guess?</b>` + found('✗ Wrong');
+      return (g.board.some(a => !a.flip) ? btn('ghost', 'feud:reveal', 'Show the rest') : '') + btn('primary', 'feud:next', (last ? h.nextLabel(s, 'Continue to ') : 'Next question ▶') + ' <kbd>Space</kbd>');
+    },
+    space: s => (s.feud.state === 'done' ? { t: 'feud:next' } : null),
+    sfx(a, b) {
+      if (!a || !b.feud || a.phase !== b.phase) return;
+      const flips = x => x.feud.board.filter(c => c.flip === 1).length;
+      if (b.feud.index === a.feud.index) {
+        if (b.feud.strikes > a.feud.strikes || (b.feud.state === 'done' && a.feud.state === 'steal' && !b.feud.winner)) UI.cue('wrong', () => UI.beep(110, 0.6, 'sawtooth', 0.15));
+        else if (flips(b) > flips(a)) UI.cue('correct', () => { UI.beep(988, 0.12, 'triangle'); UI.beep(1319, 0.3, 'triangle', 0.12, 0.1); });
+      }
+      if (b.feud.state === 'done' && a.feud.state !== 'done' && b.feud.winner) UI.cue('correct', rightBeep);
+      if (b.feud.state === 'faceoff' && b.feud.buzzer && !a.feud.buzzer) UI.cue('buzz', buzzBeep);
+    },
+  };
+
+  /* ---------------- Money Ladder ---------------- */
+  const LETTERS = ['A', 'B', 'C', 'D'];
+  const LIFE = { fifty: '50:50', audience: '👥 Audience', friend: '📞 Friend' };
+  function ladderOptions(g, mode) { // mode: look, pick (the hot seat) or vote (audience and friend)
+    return '<div class="lopts">' + g.options.map((text, i) => {
+      const gone = g.hidden.includes(i), poll = g.poll && !gone ? g.poll.pct[i] : null;
+      const c = ['lopt'];
+      if (gone) c.push('gone');
+      if (g.selected === i) c.push(g.state === 'locked' || g.state === 'revealed' ? 'locked' : 'sel');
+      if (g.state === 'revealed' && g.correct === i) c.push('right');
+      else if (g.state === 'revealed' && g.selected === i) c.push('wrong');
+      else if (g.correct === i && (g.state === 'question' || g.state === 'locked')) c.push('peek');
+      if (mode === 'vote' && g.myVote === i) c.push('sel');
+      const inner = `<b>${LETTERS[i]}</b><span>${esc(text)}</span>${poll !== null ? `<i class="bar" style="width:${poll}%"></i><em>${poll}%</em>` : ''}`;
+      return mode && !gone ? `<button class="${c.join(' ')}" data-act="${mode === 'vote' ? 'lvote' : 'lselect'}" data-qi="${i}">${inner}</button>` : `<div class="${c.join(' ')}">${inner}</div>`;
+    }).join('') + '</div>';
+  }
+  const prizeSteps = g => '<div class="lside">' + g.steps.map((x, i) => ({ x, i })).reverse().map(({ x, i }) =>
+    `<div class="lstep ${i === g.index && g.state !== 'over' ? 'now' : ''} ${i < g.index || (g.state === 'over' && g.how === 'won') ? 'done' : ''} ${x.safe ? 'safe' : ''}"><span>${i + 1}</span><b>${money(x.prize)}</b></div>`).join('') + '</div>';
+  function ladderStage(s, mode) {
+    const g = s.ladder, who = g.contestant ? esc(name(s, g.contestant)) : '', host = s.role === 'host';
+    if (g.state === 'pick') return `<div class="clue"><div class="meta">${esc(g.name || 'Money Ladder')}</div><div class="dd">💰</div><div class="status gold">Who is in the hot seat?</div></div>`;
+    if (g.state === 'over') {
+      const line = { won: `🏆 <b>${who}</b> climbed the whole ladder and wins ${money(g.won)}!`, walked: `<b>${who}</b> walks away with ${money(g.won)}`, lost: `Wrong answer. <b>${who}</b> goes home with ${money(g.won)}`, left: `<b>${who}</b> left the game with ${money(g.won)}` }[g.how] || '';
+      return `<div class="clue lad"><div class="lmain"><div class="meta">${esc(g.name || 'Money Ladder')}</div><div class="status gold" style="font-size:clamp(1.4rem,3.5vw,2.6rem)">${line}</div></div>${prizeSteps(g)}</div>`;
+    }
+    let h = `<div class="clue lad"><div class="lmain"><div class="meta">${esc(g.name || 'Money Ladder')} · ${who} plays for <b>${money(g.prize)}</b>${g.safe ? ' · safe spot' : ''}</div>` +
+      `<div class="lq">${esc(g.q)}</div>` + ladderOptions(g, mode);
+    const life = Object.keys(LIFE).filter(k => g.lifelines[k]);
+    if (life.length) h += '<div class="llife">' + life.map(k => (mode === 'pick' && g.state === 'question' ? `<button class="small ${g.used[k] ? 'ghost' : 'primary'}" data-act="llife" data-kind="${k}" ${g.used[k] || (k === 'friend' && !g.canCall) ? 'disabled' : ''}>${LIFE[k]}</button>`
+      : `<span class="chip ${g.used[k] ? 'spent' : ''}">${LIFE[k]}</span>`)).join('') + '</div>';
+    if (g.advice) h += `<div class="status gold">📞 ${esc(name(s, g.advice.pid))} says: ${g.advice.pick >= 0 ? `“I think it’s ${LETTERS[g.advice.pick]}”` : '“Sorry, I’ve no idea!”'}</div>`;
+    if (g.poll) h += `<div class="muted">👥 Audience poll${g.poll.simulated ? ' (the crowd is pretend: nobody else was here)' : ` (${g.poll.votes} vote${g.poll.votes === 1 ? '' : 's'})`}</div>`;
+    const status = {
+      question: g.selected >= 0 ? `${who} is leaning towards <b>${LETTERS[g.selected]}</b>…` : `${who} is thinking…`,
+      locked: `Final answer: <b>${LETTERS[g.selected]}</b>. Is it right…?`,
+      audience: `Audience, vote on your phones! (${g.audience ? g.audience.voted + ' of ' + g.audience.of : ''})`,
+      friend_pick: `${who} is choosing a friend to call…`,
+      friend: g.friend ? `📞 Calling <b>${esc(name(s, g.friend.pid))}</b>…` : '',
+      revealed: g.result === 'right' ? '<span style="color:var(--good)">✔ Correct!</span>' : g.result === 'timeout' ? '⏱ Time’s up!' : '<span style="color:var(--bad)">✘ Not quite…</span>',
+    }[g.state];
+    h += `<div class="status ${g.state === 'locked' ? 'gold' : ''}">${status}</div>`;
+    const clock = g.state === 'audience' ? g.audience : g.state === 'friend' ? g.friend : g.state === 'question' ? g : null;
+    if (clock && clock.deadline) h += timer(clock.deadline, clock.total);
+    return h + `</div>${prizeSteps(g)}</div>`;
+  }
+  const ladder = {
+    stage: s => ladderStage(s, ''),
+    player(s, me) {
+      const g = s.ladder, hot = g.contestant === me.id;
+      if (g.state === 'question' && hot) return `<div class="stage">${ladderStage(s, 'pick')}</div><div class="row" style="margin-top:.6em"><button class="primary grow" style="padding:1em;font-size:1.2rem" data-act="llock" ${g.selected < 0 ? 'disabled' : ''}>🔒 Final answer</button>` +
+        (g.walk ? `<button class="ghost" data-act="lwalk">Walk away<br><small>${money(g.walkPrize)}</small></button>` : '') + '</div>';
+      if (g.state === 'friend_pick' && hot) return `<div class="stage">${ladderStage(s, '')}</div><div class="msg">Who do you call?</div>` + s.players.filter(p => p.id !== me.id).map(p => `<button class="primary" style="padding:1em" data-act="lfriend" data-pid="${p.id}">📞 ${esc(p.name)}</button>`).join('');
+      if (g.state === 'audience' && !hot) return `<div class="stage">${ladderStage(s, 'vote')}</div><div class="msg">${g.myVote === null ? 'You’re the audience! Which one is it?' : '✔ Vote in. You can change it.'}</div>`;
+      if (g.state === 'friend' && g.friend && g.friend.pid === me.id) return `<div class="stage">${ladderStage(s, 'vote')}</div><div class="msg">📞 You’re the friend! Tap your best guess.</div>`;
+      return `<div class="stage">${ladderStage(s, '')}</div>` + (hot && g.state === 'locked' ? stateTile('me', 'LOCKED IN', 'Waiting for the host…') : '');
+    },
+    controls(s, h) {
+      const g = s.ladder, last = g.index + 1 >= g.count, nm = id => esc(name(s, id));
+      if (g.state === 'pick') return '<b style="width:100%;text-align:center">Who is in the hot seat?</b>' + s.players.map(p => btn('primary', 'ladder:start', `${esc(p.name)} (${money(p.score)})`, `data-pid="${p.id}"`)).join('');
+      if (g.state === 'question') return `<span class="muted" style="width:100%;text-align:center">Answers come from ${nm(g.contestant)}’s phone, or tap one for them:</span>` +
+        LETTERS.map((L, i) => (g.hidden.includes(i) ? '' : btn(g.selected === i ? 'primary' : 'ghost', 'ladder:select', L, `data-qi="${i}"`))).join('') +
+        btn('primary', 'ladder:lock', '🔒 Lock in <kbd>Space</kbd>', g.selected < 0 ? 'disabled' : '') +
+        Object.keys(LIFE).filter(k => g.lifelines[k]).map(k => btn('ghost small', 'ladder:' + k, LIFE[k], g.used[k] || (k === 'friend' && !g.canCall) ? 'disabled' : '')).join('') +
+        (g.walk ? btn('ghost small', 'ladder:walk', `Walk away (${money(g.walkPrize)})`) : '');
+      if (g.state === 'locked') return btn('primary', 'ladder:reveal', 'Reveal the answer <kbd>Space</kbd>');
+      if (g.state === 'audience') return btn('primary', 'ladder:close', 'End the poll now');
+      if (g.state === 'friend') return btn('primary', 'ladder:close', 'End the call now');
+      if (g.state === 'friend_pick') return '<b style="width:100%;text-align:center">Who do they call?</b>' + s.players.filter(p => p.id !== g.contestant).map(p => btn('primary', 'ladder:friendpick', esc(p.name), `data-pid="${p.id}"`)).join('');
+      if (g.state === 'revealed') return btn('primary', 'ladder:next', (g.result !== 'right' ? `Continue (${money(g.fallPrize)} safe)` : last ? 'Claim the top prize ▶' : 'Next question ▶') + ' <kbd>Space</kbd>');
+      return btn('primary', 'ladder:done', h.nextLabel(s, 'Continue to ') + ' <kbd>Space</kbd>');
+    },
+    space: s => { const t = { question: 'ladder:lock', locked: 'ladder:reveal', revealed: 'ladder:next', over: 'ladder:done' }[s.ladder.state]; return t ? { t } : null; },
+    act(s, el, send, redraw) {
+      const d = el.dataset;
+      if (d.act === 'lselect') send({ t: 'ladder:select', qi: +d.qi });
+      if (d.act === 'lvote') send({ t: 'ladder:vote', qi: +d.qi });
+      if (d.act === 'llock') send({ t: 'ladder:lock' });
+      if (d.act === 'llife') send({ t: 'ladder:life', kind: d.kind });
+      if (d.act === 'lfriend') send({ t: 'ladder:friendpick', pid: d.pid });
+      if (d.act === 'lwalk' && confirm('Walk away with ' + money(s.ladder.walkPrize) + '?')) send({ t: 'ladder:walk' });
+    },
+    sfx(a, b) {
+      if (!a || !b.ladder || a.phase !== b.phase || a.ladder.state === b.ladder.state) return;
+      const g = b.ladder;
+      if (g.state === 'revealed') { if (g.result === 'right') UI.cue('correct', rightBeep); else UI.cue('wrong', () => UI.beep(150, 0.5, 'sawtooth', 0.1)); }
+      else if (g.state === 'locked') { UI.beep(330, 0.25, 'triangle'); UI.beep(262, 0.35, 'triangle', 0.1, 0.2); }
+      else if (g.state === 'audience' || g.state === 'friend') UI.beep(660, 0.2, 'triangle');
+      else if (g.state === 'over' && g.how === 'won') UI.cue('win', () => [523, 659, 784, 1047, 1319].forEach((f, i) => UI.beep(f, 0.3, 'triangle', 0.12, i * 0.13)));
+    },
+  };
+
+  UI.mini = { song, money: fastMoney, blank, wheel, bluff, timeline, feud, ladder };
 })();

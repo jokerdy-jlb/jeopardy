@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Jeopardy — Host</title>
+<title>Showrun — Host</title>
 <link rel="stylesheet" href="style.css">
 <style>
   .top { display: flex; align-items: center; gap: 1em; padding: .6em 1.2em; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
@@ -38,7 +38,7 @@
   #tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
   #tabs button.on { background: var(--gold); color: #1a1500; }
   #tabs small { font-weight: 400; opacity: .7; margin-right: .5em; }
-  #addMini { width: auto; }
+  #addMini, #addBoard { width: auto; }
   #miniEd .item { border: 1px solid var(--line); border-radius: 10px; padding: .8em; margin: .8em 0; position: relative; }
   #miniEd .item > button { margin-top: .6em; }
   .pics { display: flex; flex-wrap: wrap; gap: 8px; margin: .7em 0; }
@@ -69,7 +69,7 @@
 
 <!-- ============ EDITOR ============ -->
 <div id="editor">
-  <div class="top"><h1 class="logo" style="margin:0">JEOPARDY MAKER</h1>
+  <div class="top"><h1 class="logo" style="margin:0">SHOWRUN</h1>
     <button class="ghost" id="bNew">New blank</button>
     <button class="ghost" id="bSample">Load sample</button>
     <button class="ghost" id="bImport">Import…</button>
@@ -92,7 +92,7 @@
 
     <div id="tabs"></div>
     <div class="row" style="margin-bottom:10px">
-      <button class="ghost small" id="bAddBoard">＋ Board after this</button>
+      <select id="addBoard" aria-label="Add a board after this"></select>
       <select id="addMini" aria-label="Add a minigame after this"></select>
       <span class="grow"></span>
       <button class="ghost small" id="bEarlier">◀ Move earlier</button>
@@ -227,11 +227,10 @@
   /* ================= editor ================= */
   // A game is a list of stages played in order: boards and minigames
   const STEPS = [100, 200, 400, 500, 1000];
-  const BOARD_NAMES = ['Jeopardy!', 'Double Jeopardy!', 'Triple Jeopardy!'];
-  const MINIGAMES = window.MiniEditors;
+    const MINIGAMES = window.MiniEditors;
   let si = 0, customStep = false;          // stage being edited; "Custom" chosen in the step list
   const R = () => B.stages[si];
-  const boardName = n => BOARD_NAMES[n] || 'Round ' + (n + 1);
+  const boardName = n => 'Round ' + (n + 1);
   const stageName = s => (s.type === 'board' ? s.name : MINIGAMES[s.type].label ? MINIGAMES[s.type].label(s) : MINIGAMES[s.type].name);
   const newClue = v => ({ v, q: '', a: '', img: '', media: null, dd: false });
   const blankBoard = (n, nc, nr, step) => ({
@@ -241,9 +240,9 @@
   const SOUNDS = { buzz: 'Buzzer', correct: 'Right answer', wrong: 'Wrong answer', win: 'Game over' };
   const rulesFrom = r => ({ startScore: +(r && r.startScore) || 0, negative: !r || r.negative !== false, playersPick: !!(r && r.playersPick), teams: ((r && r.teams) || []).map(String) });
   const lookFrom = l => ({ bg: (l && l.bg) || '', font: (l && l.font) || 'classic', fontFile: (l && l.fontFile) || '', sounds: Object.fromEntries(Object.keys(SOUNDS).map(k => [k, (l && l.sounds && l.sounds[k]) || ''])) });
-  const blank = () => ({ title: 'My Jeopardy Game', stages: [blankBoard(0, 5, 5, 200)], rules: rulesFrom(), look: lookFrom() });
+  const blank = () => ({ title: 'My Game', stages: [blankBoard(0, 5, 5, 200)], rules: rulesFrom(), look: lookFrom() });
 
-  const SAMPLE = () => fix({
+  const SAMPLE_QUIZ = () => fix({
     title: 'Sample Game', final: { cat: 'World Capitals', q: 'This city on the Danube is the capital of Hungary.', a: 'What is Budapest?' },
     cats: [
       { name: 'Science', clues: [
@@ -260,6 +259,8 @@
         ['Guacamole is made primarily from this fruit', 'What is an avocado?'] ] },
     ].map(c => ({ name: c.name, clues: c.clues.map((q, i) => ({ v: 200 * (i + 1), q: q[0], a: q[1], img: '', dd: c.name === 'Movies' && i === 2 })) })),
   });
+  // the sample shows each kind of board: a quiz board, a survey showdown and a money ladder, then Final Jeopardy
+  const SAMPLE = () => { const g = SAMPLE_QUIZ(); g.stages.splice(1, 0, MINIGAMES.feud.sample(), MINIGAMES.ladder.sample()); return g; };
 
   // Tidy up a loaded game, including ones saved by earlier versions
   function fix(b) {
@@ -268,10 +269,10 @@
       const rounds = b.rounds || (b.cats && [{ cats: b.cats, after: { ...b.final, type: b.final && b.final.q ? 'final' : 'none' } }]);
       list = rounds && rounds.flatMap(r => [{ ...r, type: 'board' }, ...(r.after && r.after.type === 'final' ? [r.after] : [])]);
     }
-    if (!Array.isArray(list) || !list.length) throw new Error('That file is not a Jeopardy game.');
+    if (!Array.isArray(list) || !list.length) throw new Error('That file is not a Showrun game.');
     let boards = 0;
     return {
-      title: String(b.title || 'My Jeopardy Game'), rules: rulesFrom(b.rules), look: lookFrom(b.look),
+      title: String(b.title || 'My Game'), rules: rulesFrom(b.rules), look: lookFrom(b.look),
       stages: list.map(s => {
         if (MINIGAMES[s.type]) return MINIGAMES[s.type].fix(s);
         const n = boards++;
@@ -412,10 +413,15 @@
     B.stages.splice(++si, 0, stage);
     loadStage();
   }
-  $('#bAddBoard').onclick = () => {
+  const addQuiz = () => {
     const boards = B.stages.filter(s => s.type === 'board'), like = R().type === 'board' ? R() : boards[0];
     const step = boards.length ? Math.min(20000, boards[0].step * (boards.length + 1)) : 200; // Double Jeopardy is worth double
     addStage(blankBoard(boards.length, like ? like.cats.length : 5, like ? like.cats[0].clues.length : 5, step));
+  };
+  $('#addBoard').onchange = () => {
+    const kind = $('#addBoard').value;
+    $('#addBoard').value = '';
+    if (kind === 'board') addQuiz(); else if (kind) addStage(MINIGAMES[kind].blank());
   };
   $('#addMini').onchange = () => {
     const kind = $('#addMini').value;
@@ -515,7 +521,7 @@
   $('#bExport').onclick = () => {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([JSON.stringify(B, null, 2)], { type: 'application/json' }));
-    a.download = (B.title || 'jeopardy').replace(/[^\w\- ]+/g, '') + '.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    a.download = (B.title || 'showrun').replace(/[^\w\- ]+/g, '') + '.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   };
   $('#bImport').onclick = () => $('#fImport').click();
   $('#fImport').onchange = async e => {
@@ -778,7 +784,9 @@
   UI.loadInfo().then(() => S && renderGame(S));
   UI.theme(prefs().theme);
   fillSelects();
-  $('#addMini').innerHTML = '<option value="">＋ Minigame after this…</option>' + Object.keys(MINIGAMES).map(k => `<option value="${k}">${MINIGAMES[k].name}</option>`).join('');
+  const kinds = which => Object.keys(MINIGAMES).filter(k => !!MINIGAMES[k].board === which);
+  $('#addBoard').innerHTML = '<option value="">＋ Board after this…</option><option value="board">Quiz board (Jeopardy-style)</option>' + kinds(true).map(k => `<option value="${k}">${MINIGAMES[k].name} (${MINIGAMES[k].hint})</option>`).join('');
+  $('#addMini').innerHTML = '<option value="">＋ Minigame after this…</option>' + kinds(false).map(k => `<option value="${k}">${MINIGAMES[k].name}</option>`).join('');
   B = SAMPLE(); loadEditor(); checkResume();
   (async () => {
     const old = key => { try { return JSON.parse(localStorage.getItem(key)); } catch (e) { return null; } }; // saved by earlier versions
